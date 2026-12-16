@@ -100,6 +100,39 @@ Full machine-readable outputs live in [docs/sota_benchmark_report.json](docs/sot
 
 ---
 
+## High-Throughput Lever Studies (Novel Studies A–E)
+
+Five follow-on coupled studies press directly on the physical and engineering levers that maximize **neutron flux, target reaction throughput, and useful isotope output per kW of beam power** — full JSON in [docs/novel_studies_report.json](docs/novel_studies_report.json):
+
+![Master High-Throughput Lever Ranking](docs/figures/novel_synthesis_throughput_levers.png)
+
+1. **Study A — 6D Anisotropic & Spin-Polarized Target-Geometry Optimization (`OpenMC 0.16` 39-case matrix):**
+   ![Novel Study A](docs/figures/novel_a_medical_6d_levers.png)
+   - Replacing a `0°` forward slab with an **equatorial `90°` cylindrical sleeve + spin polarization ($\mathbf{B} \parallel \text{beam}$, $P = 0.85$)** multiplies $(n,2n)$ reactions per kW of beam power by **`3.14×` ($^{232}\text{Th}$)**, **`2.91×` ($^{230}\text{Th}$)**, and **`1.94×` (subcritical $^{237}\text{Np}$)**.
+   - **Optimal beam voltage for reactions/kW is `220 keV`** (above `220 keV`, HV power cost outpaces thick-target yield).
+   - **Backward `180°` (`13.2 MeV`) wins radiochemical purity** across all three actinides (`+7.5` to `+13.3 pts`: $^{232}\text{Th}$ jumps from `38.7% → 52.0%`) by sitting right on the $(n,2n)$ peak while suppressing $(n,3n)$ and fission.
+
+2. **Study B — 3-Code Closed Loop (`OpenFOAM rhoPimpleFoam` $\to$ 6D MC $\to$ `OpenMC` SHINE $^{99}\text{Mo}$ Tank):**
+   ![Novel Study B](docs/figures/novel_b_blooming_hybrid_loop.png)
+   - At `60 kW`, **tripling plenum pressure (`2.5 → 7.5 kPa`)** lifts single-unit $^{99}\text{Mo}$ throughput **`5.11×`** (`49.7 → 253.8` 6-day Ci, `0.83 → 4.23 Ci/kW`), beating Mach `1.5×` (`3.0 → 4.5`, only **`1.37×`**); combining `M = 4.0 + 7.5 kPa` at `100 kW` delivers **`6.61×`** (**`403.8` 6-day Ci/batch**, `42.7 kWth`).
+   - **Coupled Source-Importance Discovery:** At `2.5 kPa`, thermal blooming cuts subcritical source importance $\psi^*$ (`-4%` to `-5%`) via axial end leakage; at `7.5 kPa`, moderate blooming **improves $\psi^*$ (`+1.7%` to `+2.3%`)** by centering the Bragg peak onto the TSV midplane and flattening axial fission peaking (`1.42 → 1.40`).
+
+3. **Study C — Native `OpenFOAM dsmcFoam` Rarefied Aperture Leakage & Tritium-Inventory Pareto:**
+   ![Novel Study C](docs/figures/novel_c_dsmc_pumping_pareto.png)
+   - Tightening beam aperture radius from `8 mm` to `3 mm` cuts rarefied $T_2$ leakage **`9.7×`** (`99.6 → 10.25 Pa·m³/s`, Roots pump `1,992 → 205 L/s`), making low-emittance `IBSimu` focusing the enabler for high-pressure gas targets.
+   - Raising plenum pressure (`2.5 → 7.5 kPa`) **improves** neutron yield per kCi of site tritium inventory by **`+69%`** (`1.17×10¹⁰ → 1.98×10¹⁰ n/s/kCi`, peaking at `2.38×10¹⁰`), whereas raising Mach alone degrades it (`1.10×10¹⁰`).
+
+4. **Study D — 3D DAGMC Low-Activation Target-Head Co-Design (Thermal Cliff vs. R2S Duty Factor):**
+   ![Novel Study D](docs/figures/novel_d_low_activation_head.png)
+   - **`Be + SiC` doubles (`1.99×`) effective weekly forward neutron fluence** (`1.08×10¹⁸` vs. `5.42×10¹⁷ n/wk` for `Cu + SS316`) even at lower peak thermal power (`3.08` vs. `3.93 kW`), by collapsing mandatory cooldown before a `<1 mSv/hr` hands-on swap from **`16.7 h` to `14 min`** (`93.1%` vs. `36.7%` duty factor) while preserving `1.095×` forward flux multiplication via `Be(n,2n)`.
+   - **`Al-6061` is a 14-MeV maintenance trap:** $^{27}\text{Al}(n,\alpha){}^{24}\text{Na}$ (`15 h`, `1.37 + 2.75 MeV` gammas) drives `24 h` dose to `21.8 mSv/hr`, crashing duty factor to `12.5%`.
+
+5. **Study E — Axial Sloshing-Ion Mirror VNS vs. 3D-Port Tokamak (`OpenMC JENDL-5`):**
+   ![Novel Study E](docs/figures/novel_e_gdt_vns_vs_tokamak.png)
+   - Bounce-averaged `45°` NBI sloshing ions ($R_m = 16$) + spin polarization ($\mathbf{B} \parallel \hat{z}$, $P = 0.85$) cut axial mirror-throat neutron leakage `22.4% → 6.3%`, reaching **`TBR = 1.169`** and **`2,102 kg Au / GW_fus·yr`** on the exact `arXiv:2507.13461` LiHg+FLiBe blanket (beating the realistic 3D-port tokamak's `TBR = 0.799–0.849`, `1,453 kg/GW_fus·yr`), and concentrate fixed-NBI $^{229}\text{Th}$/$^{225}\text{Ac}$ output **`1.94×`** inside a `50 cm` turning-point medical sleeve.
+
+---
+
 ## Architecture & Quick Start (OrbStack ARM64)
 
 ```text

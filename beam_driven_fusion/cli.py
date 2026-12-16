@@ -21,8 +21,14 @@ def main() -> None:
             "medical",
             "hybrid-bunker",
             "plasma-bridge",
+            "study-a",
+            "study-b-cfd",
+            "study-b-openmc",
+            "study-c",
+            "study-d",
+            "study-e",
         ],
-        help="Physics track to execute (run inside the matching OrbStack container).",
+        help="Physics track or novel study to execute (run inside the matching OrbStack container).",
     )
     parser.add_argument("--out", default="runs/cli_run", help="Output directory")
     args = parser.parse_args()
@@ -70,6 +76,36 @@ def main() -> None:
 
         res = run_cold_to_plasma_q_bridge(out_dir)
         print(json.dumps(res["breakeven_thresholds_kev"], indent=2))
+    elif args.track == "study-a":
+        from .novel_a_medical_6d_opt import run_study_a_medical_6d_opt
+
+        res = run_study_a_medical_6d_opt(out_dir)
+        print(json.dumps(res["summary"], indent=2))
+    elif args.track == "study-b-cfd":
+        from .novel_b_blooming_hybrid_loop import step1_cfd_export_sources
+
+        res = step1_cfd_export_sources(out_dir)
+        print(f"Exported {len(res['scenarios'])} OpenFOAM 6D HDF5 sources.")
+    elif args.track == "study-b-openmc":
+        from .novel_b_blooming_hybrid_loop import step2_openmc_shine_eval
+
+        res = step2_openmc_shine_eval(out_dir)
+        print(json.dumps(res["lever_recovery_summary"], indent=2))
+    elif args.track == "study-c":
+        from .novel_c_dsmc_pumping_pareto import run_study_c_dsmc_pumping_pareto
+
+        res = run_study_c_dsmc_pumping_pareto(out_dir)
+        print(f"Completed {len(res['dsmc_aperture_sweep'])} OpenFOAM dsmcFoam runs.")
+    elif args.track == "study-d":
+        from .novel_d_low_activation_head import run_study_d_low_activation_head
+
+        res = run_study_d_low_activation_head(out_dir)
+        print(json.dumps({"best": res["best_weekly_throughput_key"], "gain": res["weekly_throughput_gain_vs_baseline"]}, indent=2))
+    elif args.track == "study-e":
+        from .novel_e_gdt_vns_axial_openmc import run_study_e_gdt_vns_axial_openmc
+
+        res = run_study_e_gdt_vns_axial_openmc(out_dir)
+        print(json.dumps(res["openmc_vns_blanket_comparison"], indent=2))
 
 
 if __name__ == "__main__":

@@ -146,3 +146,20 @@ def test_2d_fokker_planck_conservation_and_scaling():
     assert math.isclose(tct_10_pol["q_beam"] / tct_10["q_beam"], 1.0 + 0.5 * 0.85 * 0.85, rel_tol=1e-4)
     # Mirror loss cone causes real escape fraction > 10%
     assert 0.10 < gdt_12["loss_cone_fraction"] < 0.85
+
+
+def test_sloshing_mirror_axial_profile_and_low_activation_thermal():
+    """Sloshing-ion axial PDF integrates to 1 with turning-point peaking > 1.2; Be thermal limit > V-4Cr-4Ti."""
+    from beam_driven_fusion.constants import trapz
+    from beam_driven_fusion.novel_d_low_activation_head import MATERIAL_SPECS, _max_safe_cw_power_w
+    from beam_driven_fusion.novel_e_gdt_vns_axial_openmc import solve_sloshing_mirror_axial_profile
+
+    prof = solve_sloshing_mirror_axial_profile(mirror_ratio=16.0, inj_angle_deg=45.0)
+    z = np.asarray(prof["z_m"])
+    p = np.asarray(prof["axial_pdf_per_m"])
+    assert math.isclose(float(trapz(p, z)), 1.0, rel_tol=2e-2)
+    assert prof["turning_point_peaking_factor"] > 1.25
+    assert 0.3 < prof["z_peak_m"] < 1.9
+
+    powers = {s.key: _max_safe_cw_power_w(s) for s in MATERIAL_SPECS}
+    assert powers["cu_ss316"] > powers["be_sic"] > powers["v4cr4ti_v4cr4ti"] > 1000.0
