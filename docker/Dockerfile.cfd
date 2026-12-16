@@ -1,0 +1,27 @@
+# Native linux/arm64 (OrbStack) OpenFOAM industrial CFD container for:
+# - Track 2: 2-way coupled compressible supersonic T2 gas-jet thermal blooming (rhoCentralFoam / sonicFoam + volumetric beam source)
+# - Track 3: Liquid-Li curved-backplate free-surface VOF flow (interFoam) + subsurface Bragg-peak boiling margin
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        gnupg \
+        openfoam \
+        python3 \
+        python3-numpy \
+        python3-scipy \
+        python3-h5py \
+        python3-matplotlib \
+        python3-pytest \
+    && rm -rf /var/lib/apt/lists/*
+
+# Ubuntu's openfoam package installs solvers in /usr/bin and etc/ in /usr/share/openfoam/etc
+ENV WM_PROJECT=OpenFOAM
+ENV WM_PROJECT_DIR=/usr/share/openfoam
+ENV FOAM_ETC=/usr/share/openfoam/etc
+WORKDIR /workspace
+
+CMD ["bash"]

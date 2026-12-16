@@ -1,0 +1,43 @@
+# Native linux/arm64 (OrbStack) IBSimu industrial 3D ion-optics container for:
+# - Track 4: Self-consistent 3D/cylindrical ECRIS D+ plasma meniscus extraction,
+#   Pierce electrode, puller/accel/decel column, electron suppressor & perveance V-curve.
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential \
+        autoconf \
+        automake \
+        libtool \
+        pkg-config \
+        git \
+        ca-certificates \
+        libgsl-dev \
+        libfftw3-dev \
+        libcairo2-dev \
+        libpng-dev \
+        libsuitesparse-dev \
+        libumfpack6 \
+        zlib1g-dev \
+        python3 \
+        python3-numpy \
+        python3-scipy \
+        python3-matplotlib \
+        python3-pytest \
+    && rm -rf /var/lib/apt/lists/*
+
+# Build IBSimu (Taneli Kalvas, JYFL) from official source (disable x86-only SIGSEGV_STACK on arm64)
+RUN git clone --depth 1 https://git.code.sf.net/p/ibsimu/code /tmp/ibsimu \
+    && cd /tmp/ibsimu \
+    && (test -x ./reconf && ./reconf || autoreconf -fi) \
+    && ./configure --prefix=/usr/local --disable-sigsegv-stack \
+    && make -j"$(nproc)" \
+    && make install \
+    && ldconfig \
+    && rm -rf /tmp/ibsimu
+
+ENV PKG_CONFIG_PATH="/usr/local/lib/pkgconfig"
+ENV LD_LIBRARY_PATH="/usr/local/lib"
+WORKDIR /workspace
+CMD ["bash"]

@@ -1,0 +1,27 @@
+# Python & build artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.venv/
+dist/
+build/
+
+# Large simulation run outputs (tracked figures & JSON summary live in docs/)
+runs/
+*.h5
+*.vtk
+*.vtu
+*.vtp
+*.msh
+*.step
+*.stp
+*.stl
+*.foam
+*.o
+*.out
+
+# OS & editor files
+.DS_Store
+.vscode/
