@@ -58,21 +58,22 @@ def plot_novel_a_medical_6d(sa: Dict[str, Any], out_path: Path) -> Path:
     ax.set_ylabel("(n,2n) Radiochemical Purity [%]")
     ax.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=8)
 
-    # Panel 3: Beam energy optimization (reactions / kW_beam vs E_D)
+    # Panel 3: Beam energy optimization (reactions / kW_beam vs E_D) on Cryo T2 Gas
     ax = axes[2]
     en_rows = sa["energy_sweep_th230"]
+    gain_a = sa["summary"]["th230_27pct"]["throughput_multiplier_vs_baseline"]
     for gk, sm, lbl, col, mk in (
-        ("equatorial_90deg", "spin_B_parallel", "Equatorial 90° + Spin B∥ (2.9×)", GREEN, "o"),
-        ("forward_0deg", "unpol", "Forward 0° Unpol (Baseline)", CORAL, "s"),
+        ("equatorial_90deg", "spin_B_parallel", f"Equatorial 90° + Spin B∥ ({gain_a:.2f}× geom×spin)", GREEN, "o"),
+        ("forward_0deg", "unpol", "Forward 0° Unpol (Cryo T₂ Baseline)", CORAL, "s"),
         ("backward_180deg", "unpol", "Backward 180° Unpol (Max Purity)", AMBER, "^"),
     ):
         pts = sorted([r for r in en_rows if r["geom_kind"] == gk and r["spin_mode"] == sm], key=lambda r: r["energy_kev"])
         ax.plot([p["energy_kev"] for p in pts], [p["n2n_per_kw_beam_s"] * 1e-10 for p in pts], color=col, lw=2.3, marker=mk, ms=6, label=lbl)
-    ax.axvline(sa["optimal_beam_energy_kev_for_throughput_per_kw"], color=VIOLET, ls=":", lw=1.4, label="Optimal ~220 keV / kW")
-    ax.set_title("Beam Voltage Sweet Spot (~220 keV)")
+    ax.axvline(sa["optimal_beam_energy_kev_for_throughput_per_kw"], color=VIOLET, ls=":", lw=1.4, label=f"Optimal ~{sa['optimal_beam_energy_kev_for_throughput_per_kw']:.0f} keV / kW")
+    ax.set_title("Beam Voltage Sweet Spot (Cryo T₂ Gas)")
     ax.set_xlabel("Deuteron Beam Energy [keV]")
     ax.set_ylabel("²³⁰Th(n,2n) / (s · kW_beam) [×10¹⁰]")
-    ax.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=7.8)
+    ax.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=7.4)
 
     fig.tight_layout(rect=[0, 0, 1, 0.93])
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -85,49 +86,70 @@ def plot_novel_b_blooming_hybrid(sb: Dict[str, Any], out_path: Path) -> Path:
     """Novel Study B: 3-code OpenFOAM -> 6D MC -> OpenMC SHINE hybrid fluid-lever recovery."""
     fig, axes = _new_fig(1, 3, (16.0, 4.9), "Novel Study B — 3-Code Closed Loop: OpenFOAM Thermal Blooming → OpenMC SHINE ⁹⁹Mo Tank")
     scs = sb["scenarios"]
-    short = ["30kW\nBase", "60kW\nBase", "100kW\nBase", "60kW\nP×3", "60kW\nM×1.5", "100kW\nM4+P×3"]
+    short = [
+        f"{s['beam_power_kw']:.0f}kW\nM{s['mach_in']:.0f} {s.get('p_exit_pa', s['p_in_pa'])*1e-3:.0f}kPa"
+        for s in scs
+    ]
     x = np.arange(len(scs))
 
-    # Panel 1: 2-way coupled Mo-99 6-day Ci throughput vs frozen naive
+    # Panel 1: 2-way coupled Mo-99 6-day Ci throughput vs frozen naive (±1σ)
     ax = axes[0]
     m_froz = [s["frozen_shine"]["mo99_6day_ci"] for s in scs]
+    m_froz_sd = [s["frozen_shine"].get("mo99_std", s["frozen_shine"].get("mo99_6day_ci_std", 0.0)) for s in scs]
     m_blm = [s["bloomed_shine"]["mo99_6day_ci"] for s in scs]
-    ax.bar(x - 0.18, m_froz, width=0.34, color=MUTED, alpha=0.55, label="Frozen Density (Naive)")
-    ax.bar(x + 0.18, m_blm, width=0.34, color=CYAN, label="2-Way Coupled OpenFOAM+OpenMC")
+    m_blm_sd = [s["bloomed_shine"].get("mo99_std", s["bloomed_shine"].get("mo99_6day_ci_std", 0.0)) for s in scs]
+    ax.bar(x - 0.18, m_froz, yerr=m_froz_sd, capsize=2, width=0.34, color=MUTED, alpha=0.55, label="Frozen Density (Naive)")
+    ax.bar(x + 0.18, m_blm, yerr=m_blm_sd, capsize=2, width=0.34, color=CYAN, label="2-Way Coupled OpenFOAM+OpenMC")
     ax.set_xticks(x)
-    ax.set_xticklabels(short, fontsize=8)
+    ax.set_xticklabels(short, fontsize=7.8)
     ax.set_title("Single-Unit ⁹⁹Mo Throughput (6-day Ci)")
     ax.set_ylabel("⁹⁹Mo Yield per 5.5-day Batch [6-day Ci]")
     ax.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=8)
 
-    # Panel 2: Mo-99 efficiency [Ci / kW_beam] showing 3x Pressure vs 1.5x Mach lever!
+    # Panel 2: Mo-99 efficiency [Ci / kW_beam] showing Pressure vs Mach lever
     ax = axes[1]
     eff = [s["mo99_6day_ci_per_kw_bloomed"] for s in scs]
-    cols = [AMBER, CORAL, CORAL, GREEN, CYAN, GREEN]
+    cols = [AMBER, CYAN, CORAL, GREEN, VIOLET, GREEN][: len(scs)]
     bars = ax.bar(x, eff, color=cols, width=0.56)
     ax.set_ylim(0, max(eff) * 1.18)
     for b, val in zip(bars, eff):
-        ax.text(b.get_x() + b.get_width() / 2, val + 0.08, f"{val:.2f}", ha="center", va="bottom", color=FG, fontsize=8)
+        ax.text(b.get_x() + b.get_width() / 2, val + max(eff) * 0.02, f"{val:.2f}", ha="center", va="bottom", color=FG, fontsize=8)
     ax.set_xticks(x)
-    ax.set_xticklabels(short, fontsize=8)
+    ax.set_xticklabels(short, fontsize=7.8)
     ax.set_title("Fluid Lever Efficiency (Ci per kW Beam)")
     ax.set_ylabel("⁹⁹Mo [6-day Ci / kW_beam]")
 
-    # Panel 3: Axial elongation & subcritical TSV source importance psi* / axial fission peaking
+    # Panel 3: Axial peaking & subcritical TSV source importance psi* (±1σ error bars)
     ax = axes[2]
-    ax.plot(x, [s["frozen_shine"]["axial_fission_peaking_factor"] for s in scs], color=MUTED, ls="--", marker="s", lw=2.0, label="Frozen TSV Axial Peaking")
-    ax.plot(x, [s["bloomed_shine"]["axial_fission_peaking_factor"] for s in scs], color=AMBER, marker="o", lw=2.3, label="Bloomed TSV Axial Peaking")
+    ax.errorbar(
+        x,
+        [s["frozen_shine"]["axial_fission_peaking_factor"] for s in scs],
+        yerr=[s["frozen_shine"].get("ax_peak_std", s["frozen_shine"].get("axial_fission_peaking_factor_std", 0.0)) for s in scs],
+        color=MUTED, ls="--", marker="s", lw=2.0, capsize=3, label="Frozen TSV Axial Peaking (±1σ)",
+    )
+    ax.errorbar(
+        x,
+        [s["bloomed_shine"]["axial_fission_peaking_factor"] for s in scs],
+        yerr=[s["bloomed_shine"].get("ax_peak_std", s["bloomed_shine"].get("axial_fission_peaking_factor_std", 0.0)) for s in scs],
+        color=AMBER, marker="o", lw=2.3, capsize=3, label="Bloomed TSV Axial Peaking (±1σ)",
+    )
     ax2 = ax.twinx()
-    ax2.plot(x, [s["source_importance_shift_ratio"] for s in scs], color=VIOLET, marker="^", lw=2.0, ls=":", label="Source Importance ψ* Ratio")
+    ax2.errorbar(
+        x,
+        [s["source_importance_shift_ratio"] for s in scs],
+        yerr=[s.get("source_importance_shift_ratio_std", 0.0) for s in scs],
+        color=VIOLET, marker="^", lw=2.0, ls=":", capsize=3, label="Source Importance ψ* Ratio (±1σ)",
+    )
+    ax2.axhline(1.0, color=VIOLET, lw=0.9, ls="-.", alpha=0.5)
     ax2.set_ylabel("Subcritical Source Importance Ratio ψ*", color=VIOLET)
     ax2.tick_params(colors=VIOLET, labelsize=8)
     ax.set_xticks(x)
-    ax.set_xticklabels(short, fontsize=8)
-    ax.set_title("Blooming Flattens Axial TSV Power Peaking")
+    ax.set_xticklabels(short, fontsize=7.8)
+    ax.set_title("TSV Axial Peaking & Source Importance ψ*")
     ax.set_ylabel("Axial Fission Power Peaking Factor")
     l1, lb1 = ax.get_legend_handles_labels()
     l2, lb2 = ax2.get_legend_handles_labels()
-    ax.legend(l1 + l2, lb1 + lb2, facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=7.5, loc="lower left")
+    ax.legend(l1 + l2, lb1 + lb2, facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=7.2, loc="lower left")
 
     fig.tight_layout(rect=[0, 0, 1, 0.93])
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -137,44 +159,52 @@ def plot_novel_b_blooming_hybrid(sb: Dict[str, Any], out_path: Path) -> Path:
 
 
 def plot_novel_c_dsmc_pareto(sc: Dict[str, Any], out_path: Path) -> Path:
-    """Novel Study C: OpenFOAM dsmcFoam rarefied transmission & Yield vs. Site T2 Inventory Pareto."""
-    fig, axes = _new_fig(1, 2, (13.8, 5.0), "Novel Study C — OpenFOAM dsmcFoam Rarefied Aperture Leakage & Tritium-Inventory Pareto")
+    """Novel Study C: Matched continuum rhoPimpleFoam + rarefied dsmcFoam & T2 Inventory Pareto."""
+    fig, axes = _new_fig(1, 2, (13.8, 5.0), "Novel Study C — Continuum Orifice (rhoPimpleFoam) + Rarefied DSMC (Kn ≥ 0.05) & T₂ Pareto")
 
-    # Panel 1: DSMC transmission probability W(Kn) vs free-molecular Clausing across r=5 mm points
+    # Panel 1: Rarefied DSMC transmission probability W(Kn) for Kn >= 0.05 (dx <= lambda/2)
     ax = axes[0]
-    pts5 = sorted([p for p in sc["dsmc_aperture_sweep"] if abs(p["r_ap_mm"] - 5.0) < 0.1], key=lambda p: p["knudsen"])
-    kns = [p["knudsen"] for p in pts5]
-    ax.semilogx(kns, [p["dsmc_transmission_prob"] for p in pts5], color=CYAN, lw=2.4, marker="o", ms=7, label="OpenFOAM dsmcFoam (r = 5 mm)")
-    ax.axhline(pts5[0]["clausing_free_mol_prob"], color=AMBER, ls="--", lw=1.6, label=f"Free-Molecular Clausing Limit ({pts5[0]['clausing_free_mol_prob']:.3f})")
-    ax.axvline(0.05, color=GREEN, ls=":", lw=1.3, label="Slip / Transitional Onset (Kn = 0.05)")
-    ax.set_title("Continuum → Transitional → Free-Molecular Flow")
+    dsmc_pts = sc.get("regime_2_rarefied_dsmc_sweep", sc.get("dsmc_aperture_sweep", []))
+    radii = sorted({round(p["r_ap_mm"], 2) for p in dsmc_pts})
+    pal = [CYAN, GREEN, VIOLET]
+    for idx, rad in enumerate(radii):
+        pts = sorted([p for p in dsmc_pts if abs(p["r_ap_mm"] - rad) < 0.05], key=lambda p: p["knudsen"])
+        ax.errorbar(
+            [p["knudsen"] for p in pts],
+            [p["dsmc_transmission_prob"] for p in pts],
+            yerr=[p.get("dsmc_transmission_prob_std", 0.0) for p in pts],
+            color=pal[idx % len(pal)], lw=2.3, marker="o", ms=6.5, capsize=3,
+            label=f"OpenFOAM dsmcFoam (r = {rad:.0f} mm, Δx≤λ/2)",
+        )
+    if dsmc_pts:
+        ax.axhline(dsmc_pts[0]["clausing_free_mol_prob"], color=AMBER, ls="--", lw=1.6, label=f"Free-Molecular Clausing ({dsmc_pts[0]['clausing_free_mol_prob']:.3f})")
+    ax.axvline(0.05, color=CORAL, ls=":", lw=1.3, label="Rarefied DSMC Validity Floor (Kn = 0.05)")
+    ax.set_xscale("log")
+    ax.set_title("Rarefied Stage 2–3 Aperture Flow (Kn ≥ 0.05)")
     ax.set_xlabel("Aperture Knudsen Number Kn = λ / (2 r_ap)")
     ax.set_ylabel("Molecular Transmission Probability W_DSMC")
-    ax.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=8)
+    ax.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=7.6)
 
-    # Panel 2: Pareto frontier — Neutron Yield [10^14 n/s] vs Total Site Tritium Inventory [kCi]
+    # Panel 2: Pareto frontier — Neutron Yield [10^14 n/s] vs Full-Jet Site Tritium Inventory [kCi]
     ax = axes[1]
     par = sc["throughput_vs_inventory_pareto"]
     inv = [r["total_site_tritium_inventory_kci"] for r in par]
     yld = [r["bloomed_yield_n_s"] * 1e-14 for r in par]
-    p_cols = [CYAN if r["p_in_pa"] < 4000 else GREEN for r in par]
+    p_vals = [r.get("p_exit_pa", r["p_in_pa"]) for r in par]
+    p_med = float(np.median(p_vals))
+    p_cols = [CYAN if pv <= p_med else GREEN for pv in p_vals]
     ax.scatter(inv, yld, c=p_cols, s=110, edgecolors=FG, linewidths=0.9, zorder=5)
-    offsets = {
-        "base_30kW_M3_2.5kPa": (10, -14),
-        "base_60kW_M3_2.5kPa": (10, -2),
-        "base_100kW_M3_2.5kPa": (-12, 16),
-        "lever_highM_60kW_M4.5_2.5kPa": (12, -4),
-        "lever_highP_60kW_M3_7.5kPa": (-10, 12),
-        "lever_combo_100kW_M4_7.5kPa": (-128, -4),
-    }
-    for r, x_i, y_i in zip(par, inv, yld):
-        tag = f"{r['beam_power_kw']:.0f}kW M{r['mach_in']:.1f} {r['p_in_pa']*1e-3:.1f}kPa"
-        dx, dy = offsets.get(r["scenario"], (6, 4))
+    for idx, (r, x_i, y_i, pv) in enumerate(zip(par, inv, yld, p_vals)):
+        tag = f"{r['beam_power_kw']:.0f}kW M{r['mach_in']:.0f} {pv*1e-3:.0f}kPa"
+        dx = -95 if x_i > (min(inv) + 0.7 * (max(inv) - min(inv))) else 8
+        dy = -14 if idx % 2 == 1 else 8
         ax.annotate(tag, (x_i, y_i), xytext=(dx, dy), textcoords="offset points", color=FG, fontsize=7.8)
-    ax.set_xlim(1800, 10400)
-    ax.set_ylim(0.05, 2.55)
-    ax.set_title("Gas-Target Throughput vs. Site Tritium Inventory")
-    ax.set_xlabel("Closed-Loop Site Tritium Inventory [kCi]")
+    x_span = max(max(inv) - min(inv), 100.0)
+    y_span = max(max(yld) - min(yld), 0.1)
+    ax.set_xlim(min(inv) - 0.12 * x_span, max(inv) + 0.22 * x_span)
+    ax.set_ylim(max(0.0, min(yld) - 0.15 * y_span), max(yld) + 0.22 * y_span)
+    ax.set_title("Gas-Target Throughput vs. Full-Jet T₂ Inventory")
+    ax.set_xlabel("Closed-Loop Full-Jet Site Tritium Inventory [kCi]")
     ax.set_ylabel("2-Way Coupled Neutron Yield [10¹⁴ n/s]")
 
     fig.tight_layout(rect=[0, 0, 1, 0.93])
@@ -185,50 +215,63 @@ def plot_novel_c_dsmc_pareto(sc: Dict[str, Any], out_path: Path) -> Path:
 
 
 def plot_novel_d_low_activation(sd: Dict[str, Any], out_path: Path) -> Path:
-    """Novel Study D: Low-activation DAGMC target-head co-design & weekly throughput duty factor."""
-    fig, axes = _new_fig(1, 3, (16.0, 4.9), "Novel Study D — 3D DAGMC Low-Activation Target-Head Co-Design (Thermal vs. R2S Duty Factor)")
+    """Novel Study D: Low-activation DAGMC target-head co-design with genuine OpenMC R2S."""
+    fig, axes = _new_fig(1, 3, (16.2, 4.9), "Novel Study D — 3D DAGMC Low-Activation Head Co-Design (Genuine OpenMC R2S + Impurities)")
     mats = sd["materials"]
-    names = ["Cu+SS316\n(IPR)", "CuCrZr+\nAl-6061", "Al-6061\nAll-Al", "V-4Cr-4Ti\nAll-V", "Be+SiC\n(n,2n)"]
+    label_map = {
+        "cu_ss316": "Cu+SS316\n(IPR)",
+        "cucrzr_al6061": "CuCrZr+\nAl-6061",
+        "al6061_al6061": "Al-6061\nAll-Al",
+        "v4cr4ti_v4cr4ti": "V-4Cr-4Ti\nAll-V",
+        "be_sic": "Be+SiC\n(Reactor)",
+        "be_sic_pure": "Be+SiC\n(Pure)",
+    }
+    names = [label_map.get(m["key"], m["key"]) for m in mats]
     x = np.arange(len(mats))
 
-    # Panel 1: 1-hr vs 24-hr R2S technician dose @ 30 cm (exposes Al-6061 Na-24 trap vs Be+SiC win!)
+    # Panel 1: 1-hr vs 24-hr OpenMC R2S technician dose @ 30 cm (100 h @ 1e12 n/s)
     ax = axes[0]
-    d1 = [max(m["r2s_100h_dose_1h_mSv_h"], 1e-3) for m in mats]
-    d24 = [max(m["r2s_100h_dose_24h_mSv_h"], 1e-3) for m in mats]
+    d1 = [max(m["r2s_100h_dose_1h_mSv_h"], 1e-4) for m in mats]
+    d24 = [max(m["r2s_100h_dose_24h_mSv_h"], 1e-4) for m in mats]
     ax.bar(x - 0.18, d1, width=0.34, color=CORAL, label="1 hr Cooldown")
     ax.bar(x + 0.18, d24, width=0.34, color=AMBER, label="24 hr Cooldown")
     ax.set_yscale("log")
-    ax.axhline(1.0, color=GREEN, ls="--", lw=1.3, label="1 mSv/hr Hands-On Swap")
+    ax.axhline(0.1, color=GREEN, ls="--", lw=1.3, label="0.1 mSv/hr Hands-On")
+    ax.axhline(1.0, color=CYAN, ls=":", lw=1.2, label="1.0 mSv/hr Controlled Swap")
     ax.set_xticks(x)
-    ax.set_xticklabels(names, fontsize=8)
-    ax.set_title("R2S Shutdown Dose @ 30 cm (100 h)")
+    ax.set_xticklabels(names, fontsize=7.6)
+    ax.set_title("OpenMC R2S Shutdown Dose @ 30 cm")
     ax.set_ylabel("Dose Rate [mSv/hr] (log)")
-    ax.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=8)
+    ax.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=7.4)
 
     # Panel 2: Duty factor [%] & thermal power limit [kW]
     ax = axes[1]
     duty = [m["duty_factor"] * 100.0 for m in mats]
     pmax = [m["max_thermal_power_kw"] for m in mats]
-    ax.bar(x, duty, color=[CYAN, CORAL, CORAL, AMBER, GREEN], width=0.52)
+    bar_cols = [CYAN, CORAL, CORAL, AMBER, GREEN, VIOLET][: len(mats)]
+    ax.bar(x, duty, color=bar_cols, width=0.52)
     ax.set_xticks(x)
-    ax.set_xticklabels(names, fontsize=8)
-    ax.set_ylabel("Operational Duty Factor [%]")
+    ax.set_xticklabels(names, fontsize=7.6)
+    ax.set_ylabel("Operational Duty Factor [%] (Own Yield)")
     ax2 = ax.twinx()
     ax2.plot(x, pmax, color=FG, marker="D", lw=2.0, ls="--", label="Max Safe CW Power (<180°C)")
     ax2.set_ylabel("Thermal Power Limit [kW]", color=FG)
     ax2.tick_params(colors=FG, labelsize=8)
     ax.set_title("Maintenance Duty Factor vs. Thermal Limit")
-    ax2.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=8, loc="upper left")
+    ax2.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=7.8, loc="upper left")
 
     # Panel 3: Effective weekly forward neutron fluence [10^17 n/week]
     ax = axes[2]
     wk = [m["effective_weekly_forward_neutrons"] * 1e-17 for m in mats]
-    bars = ax.bar(x, wk, color=[CYAN, MUTED, MUTED, AMBER, GREEN], width=0.54)
+    bars = ax.bar(x, wk, color=[CYAN, MUTED, MUTED, AMBER, GREEN, VIOLET][: len(mats)], width=0.54)
+    y_pad = max(max(wk) * 0.03, 0.1)
     for b, val in zip(bars, wk):
-        ax.text(b.get_x() + b.get_width() / 2, val + 0.25, f"{val:.1f}", ha="center", va="bottom", color=FG, fontsize=8.5)
+        ax.text(b.get_x() + b.get_width() / 2, val + y_pad, f"{val:.1f}", ha="center", va="bottom", color=FG, fontsize=8.0)
+    ax.set_ylim(0, max(wk) * 1.18 if max(wk) > 0 else 1.0)
     ax.set_xticks(x)
-    ax.set_xticklabels(names, fontsize=8)
-    ax.set_title("Be+SiC Doubles Weekly Neutron Fluence (1.99×)")
+    ax.set_xticklabels(names, fontsize=7.6)
+    gain_d = sd["weekly_throughput_gain_vs_baseline"]
+    ax.set_title(f"Weekly Forward Fluence (Best: {gain_d:.2f}× vs. IPR)")
     ax.set_ylabel("Effective Weekly Forward Fluence [10¹⁷ n/wk]")
 
     fig.tight_layout(rect=[0, 0, 1, 0.93])
@@ -242,7 +285,7 @@ def plot_novel_e_gdt_vns(se: Dict[str, Any], out_path: Path) -> Path:
     """Novel Study E: Axial sloshing-ion wall loading & OpenMC Mirror VNS vs. Tokamak head-to-head."""
     fig, axes = _new_fig(1, 3, (16.0, 4.9), "Novel Study E — Axial Sloshing-Ion GDT Mirror VNS vs. 3D-Port Tokamak (OpenMC JENDL-5)")
 
-    # Panel 1: Axial neutron wall loading W_n(z) showing sharp turning-point peaks!
+    # Panel 1: Axial neutron wall loading W_n(z) showing smooth alias-free turning-point peaks
     ax = axes[0]
     p_u = se["canonical_profile_unpol"]
     p_p = se["canonical_profile_spin_pol"]
@@ -255,47 +298,47 @@ def plot_novel_e_gdt_vns(se: Dict[str, Any], out_path: Path) -> Path:
     ax.set_ylabel("14-MeV Wall Loading Wₙ(z) [MW/m²] @ 20 MW NBI")
     ax.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=7.8)
 
-    # Panel 2: Head-to-head TBR & Throat Leakage (Mirror VNS vs Realistic 3D-Port Tokamak!)
+    # Panel 2: Head-to-head TBR (clean LiHg+FLiBe radial build matching tokamak-transmutation!)
     ax = axes[1]
     cmp = se["openmc_vns_blanket_comparison"]
     tok = se["tokamak_transmutation_reference"]
-    labels = ["Tokamak\n3D Ports", "Tokamak\nSpin m=0", "Mirror\nUniform", "Mirror\nSloshing", "Mirror\nSlosh+Spin"]
+    labels = ["Tokamak\n3D Ports", "Tokamak\nSpin m=0", "Mirror\nUniform", "Mirror\nSlosh+Spin", "Mirror\n+NBI Ports"]
     tbrs = [
         tok["realistic_3d_ports_tbr"],
         tok["realistic_3d_ports_spin_m0_tbr"],
         cmp["uniform_unpolarized"]["tbr"],
-        cmp["sloshing_unpolarized"]["tbr"],
         cmp["sloshing_spin_polarized_085"]["tbr"],
+        cmp.get("sloshing_spin_polarized_with_nbi_ports", cmp["sloshing_spin_polarized_085"])["tbr"],
     ]
-    bars = ax.bar(np.arange(len(labels)), tbrs, color=[CORAL, AMBER, MUTED, CYAN, GREEN], width=0.56)
+    bars = ax.bar(np.arange(len(labels)), tbrs, color=[CORAL, AMBER, MUTED, GREEN, CYAN], width=0.56)
     ax.axhline(1.05, color=FG, ls="--", lw=1.3, label="Tritium Self-Sufficiency (TBR = 1.05)")
     for b, val in zip(bars, tbrs):
         ax.text(b.get_x() + b.get_width() / 2, val + 0.02, f"{val:.3f}", ha="center", va="bottom", color=FG, fontsize=8)
     ax.set_xticks(np.arange(len(labels)))
-    ax.set_xticklabels(labels, fontsize=8)
-    ax.set_ylim(0, 1.35)
-    ax.set_title("Global TBR: Linear Mirror Beats 3D-Port Tokamak")
+    ax.set_xticklabels(labels, fontsize=7.8)
+    ax.set_ylim(0, 1.38)
+    ax.set_title("Clean LiHg+FLiBe TBR (Exact Tokamak Build)")
     ax.set_ylabel("Tritium Breeding Ratio (JENDL-5)")
-    ax.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=8, loc="lower right")
+    ax.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=7.8, loc="lower right")
 
-    # Panel 3: Gold chrysopoeia [kg/GW_fus-yr] & Turning-point Th-229 medical gain
+    # Panel 3: Dedicated 10 cm Th-230 turning-point medical sleeve gain
     ax = axes[2]
     m_keys = ["uniform_unpolarized", "sloshing_unpolarized", "sloshing_spin_polarized_085"]
     m_lbls = ["Uniform\nUnpol", "Sloshing\nUnpol", "Sloshing +\nSpin (0.85)"]
     th_vals = [cmp[k]["th229_ci_yr_per_mw_fus_in_sleeve"] for k in m_keys]
-    # Fixed-NBI relative throughput (accounting for +36% Q_beam boost from spin polarization!)
     q_u = p_u["q_beam"]
     q_p = p_p["q_beam"]
     th_nbi = [th_vals[0] * q_u, th_vals[1] * q_u, th_vals[2] * q_p]
+    gain_e = cmp["spin_pol_fixed_nbi_medical_gain_vs_uniform"]
     x3 = np.arange(3)
     ax.bar(x3 - 0.17, th_vals, width=0.32, color=CYAN, label="Ci ²²⁹Th / (MW_fus · yr)")
-    ax.bar(x3 + 0.17, th_nbi, width=0.32, color=GREEN, label="Ci ²²⁹Th / (MW_NBI · yr) [×1.94!]")
+    ax.bar(x3 + 0.17, th_nbi, width=0.32, color=GREEN, label=f"Ci ²²⁹Th / (MW_NBI · yr) [×{gain_e:.2f}]")
     ax.set_xticks(x3)
     ax.set_xticklabels(m_lbls, fontsize=8.5)
-    ax.set_ylim(0, max(th_vals) * 1.28)
+    ax.set_ylim(0, max(th_vals) * 1.32)
     ax.set_title("Turning-Point Medical Sleeve Concentration")
     ax.set_ylabel("²²⁹Th Production Rate in 50 cm Sleeve [Ci/yr]")
-    ax.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=8)
+    ax.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=7.8)
 
     fig.tight_layout(rect=[0, 0, 1, 0.93])
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -313,20 +356,23 @@ def plot_master_throughput_levers(
     out_path: Path,
 ) -> Path:
     """Executive synthesis chart ranking every verified high-throughput lever and its gain multiplier."""
-    fig, ax = _new_fig(1, 1, (13.0, 6.2), "Master High-Throughput Lever Ranking — Verified Multiphysics Multipliers")
+    fig, ax = _new_fig(1, 1, (13.4, 6.4), "Master High-Throughput Lever Ranking — Post-Audit Verified Multiphysics Multipliers")
+    lrs = sb["lever_recovery_summary"]
+    comb_b = lrs.get("combined_60kW_vs_30kW_mo99_multiplier", lrs.get("combined_100kW_mo99_multiplier", 1.0))
+    p_b = lrs.get("pressure_2x_30kW_mo99_multiplier", lrs.get("pressure_3x_60kW_mo99_multiplier", 1.0))
+    m_b = lrs.get("mach_1_33x_30kW_mo99_multiplier", lrs.get("mach_1_5x_60kW_mo99_multiplier", 1.0))
 
     levers = [
         ("Ionize & Heat Target to Warm Plasma\n(TCT 15 keV Spin-Pol vs. Cold TiT)", t6["canonical_operating_points"][-1]["q_beam"] / 0.0011, VIOLET, "2D Fokker–Planck"),
-        ("Gas-Target Plenum Pressure + Mach\n(100 kW M4 + 7.5 kPa vs. 2.5 kPa)", sb["lever_recovery_summary"]["combined_100kW_mo99_multiplier"], CYAN, "OpenFOAM + OpenMC"),
-        ("Gas-Target Plenum Pressure 3× Alone\n(60 kW 7.5 kPa vs. 2.5 kPa, beats blooming)", sb["lever_recovery_summary"]["pressure_3x_60kW_mo99_multiplier"], CYAN, "OpenFOAM + OpenMC"),
-        ("Equatorial 90° Sleeve + Spin B ∥ Beam\n(²³²Th → ²³¹Pa per kW beam vs. 0° slab)", sa["summary"]["th232"]["throughput_multiplier_vs_baseline"], GREEN, "OpenMC 6D"),
-        ("Equatorial 90° Sleeve + Spin B ∥ Beam\n(²³⁰Th → ²²⁵Ac per kW beam vs. 0° slab)", sa["summary"]["th230_27pct"]["throughput_multiplier_vs_baseline"], GREEN, "OpenMC 6D"),
-        ("Low-Activation Be + SiC Target Head\n(Weekly fluence via 93% vs. 37% duty)", sd["weekly_throughput_gain_vs_baseline"], AMBER, "DAGMC + OpenMC R2S"),
-        ("Mirror Sloshing-Ion + Spin Polarization\n(Turning-point medical sleeve per MW NBI)", se["openmc_vns_blanket_comparison"]["spin_pol_fixed_nbi_medical_gain_vs_uniform"], GREEN, "FP + OpenMC JENDL-5"),
-        ("Gas-Target Mach 1.5× Alone\n(60 kW M4.5 vs. M3.0 at fixed 2.5 kPa)", sb["lever_recovery_summary"]["mach_1_5x_60kW_mo99_multiplier"], MUTED, "OpenFOAM + OpenMC"),
+        ("Equatorial 90° Sleeve + Cryo T₂ Spin B∥\n(²³²Th → ²³¹Pa: ~2× geom × 1.36× spin)", sa["summary"]["th232"]["throughput_multiplier_vs_baseline"], GREEN, "OpenMC 6D"),
+        ("Equatorial 90° Sleeve + Cryo T₂ Spin B∥\n(²³⁰Th → ²²⁵Ac: ~2× geom × 1.36× spin)", sa["summary"]["th230_27pct"]["throughput_multiplier_vs_baseline"], GREEN, "OpenMC 6D"),
+        ("Gas-Target Combo (60 kW M4 + 16 kPa\nvs. 30 kW M3 + 8 kPa, unchoked)", comb_b, CYAN, "OpenFOAM + OpenMC"),
+        ("Mirror Sloshing-Ion + Spin Polarization\n(Turning-point medical sleeve / MW NBI)", se["openmc_vns_blanket_comparison"]["spin_pol_fixed_nbi_medical_gain_vs_uniform"], GREEN, "FP + OpenMC JENDL-5"),
+        ("Low-Activation Target Head Co-Design\n(Weekly fluence: genuine OpenMC R2S)", sd["weekly_throughput_gain_vs_baseline"], AMBER, "DAGMC + OpenMC R2S"),
+        ("Gas-Target Exit Pressure 2× Alone\n(30 kW 16 kPa vs. 8 kPa at M3)", p_b, CYAN, "OpenFOAM + OpenMC"),
+        ("Gas-Target Mach 1.33× Alone\n(30 kW M4 vs. M3 at 8 kPa)", m_b, MUTED, "OpenFOAM + OpenMC"),
     ]
-    # Plot horizontal log-scale bar chart (excluding the 1660x plasma jump? No — log scale handles 1.3x to 1660x cleanly!)
-    levers = list(reversed(levers))
+    levers = sorted(levers, key=lambda lv: lv[1])
     y = np.arange(len(levers))
     vals = [lv[1] for lv in levers]
     cols = [lv[2] for lv in levers]
@@ -338,8 +384,8 @@ def plot_master_throughput_levers(
         txt = f" {v:,.0f}×  [{lv[3]}]" if v >= 20 else f" {v:.2f}×  [{lv[3]}]"
         ax.text(v * 1.08, b.get_y() + b.get_height() / 2, txt, va="center", ha="left", color=FG, fontsize=8.8, fontweight="bold")
     ax.set_yticks(y)
-    ax.set_yticklabels([lv[0] for lv in levers], fontsize=8.5, color=FG)
-    ax.set_xlim(0.9, max(vals) * 14.0)
+    ax.set_yticklabels([lv[0] for lv in levers], fontsize=8.4, color=FG)
+    ax.set_xlim(0.85, max(vals) * 16.0)
     ax.set_xlabel("Verified Throughput / Reaction-Rate Gain Multiplier (log scale)")
 
     fig.tight_layout(rect=[0, 0, 1, 0.94])

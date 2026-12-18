@@ -112,23 +112,38 @@ def test_tit_thermal_and_implantation_kinetics():
 
     assert rot.thermal.regime == "safe"
     assert rot.thermal.surface_temp_c < 150.0
-    assert rot.half_life_h > 3.0
+    assert rot.thermal.dwell_fraction < 0.05
+    assert 2.0 < rot.half_life_h < 6.0
 
     assert stat.thermal.regime == "cliff"
     assert stat.thermal.surface_temp_c > 200.0
     assert stat.half_life_h < 0.25
 
 
-def test_liquid_li_vapor_pressure_boiling_point():
-    """NIST/Ohse liquid-Li correlation reproduces ~1 atm near 1342 C and < 1 Pa at 400 C."""
+def test_liquid_li_vapor_pressure_and_thermal_invariants():
+    """NIST/Ohse liquid-Li correlation, real 1e-3 Pa evap limit, and exact Thomas conservation."""
+    from beam_driven_fusion.liquid_li_cfd import (
+        P_HEADSPACE_VACUUM_PA,
+        _solve_subsurface_boiling_margin,
+    )
+
     p_400 = float(liquid_li_vapor_pressure_pa(400.0))
     p_1342 = float(liquid_li_vapor_pressure_pa(1342.0))
     assert p_400 < 0.1
     assert 0.85e5 <= p_1342 <= 1.25e5
+    assert math.isclose(P_HEADSPACE_VACUUM_PA, 1e-3, rel_tol=1e-9)
+
+    y = np.linspace(0.0, 0.025, 120)
+    u = np.full_like(y, 15.0)
+    p = np.linspace(0.0, 12_000.0, 120)
+    th = _solve_subsurface_boiling_margin(y, u, p, beam_power_mw=10.0)
+    assert th["min_temp_c"] >= 250.0 - 1e-9
+    assert th["bragg_energy_conservation_error_pct"] < 0.5
+    assert th["surface_evap_temp_limit_c"] < 350.0
 
 
-def test_2d_fokker_planck_conservation_and_scaling():
-    """2D Fokker-Planck conserves particles to <1e-3 in closed field and reproduces Q scaling."""
+def test_2d_fokker_planck_conservation_and_dft_benchmark():
+    """2D Fokker-Planck conserves particles to <1e-4 and reproduces Dawson-Furth-Tenney (1971)."""
     q_cold = cold_t2_gas_q_beam(180.0)
     tct_10 = solve_2d_fokker_planck_beam_target(e_beam_kev=180.0, te_kev=10.0, mirror_ratio=None)
     tct_10_pol = solve_2d_fokker_planck_beam_target(
@@ -139,17 +154,32 @@ def test_2d_fokker_planck_conservation_and_scaling():
     )
 
     assert 0.005 <= q_cold <= 0.012
-    # Exact particle conservation in closed-field TCT (no loss cone, long tau_cx)
-    assert tct_10["thermalized_fraction"] > 0.99
-    assert tct_10["q_beam"] > 1.0
+    assert math.isclose(tct_10["particle_conservation_sum"], 1.0, abs_tol=1e-4)
+    # Exact Dawson-Furth-Tenney (1971) range at 180 keV D -> 10 keV T plasma
+    assert 1.8 <= tct_10["q_beam"] <= 2.4
     # Spin polarization boosts Q by exact (1 + 0.5 * 0.85^2) = 1.36125
     assert math.isclose(tct_10_pol["q_beam"] / tct_10["q_beam"], 1.0 + 0.5 * 0.85 * 0.85, rel_tol=1e-4)
-    # Mirror loss cone causes real escape fraction > 10%
     assert 0.10 < gdt_12["loss_cone_fraction"] < 0.85
 
 
+def test_mcs_straggling_and_polarization_guards():
+    """Audit C9/C8/C10 guards: vanishing Chu factor, Lewis MCS range, solid-TiT polarization guard."""
+    from beam_driven_fusion.medical_targets import _make_medical_source_target
+    from beam_driven_fusion.nuclear import chu_straggling_factor
+
+    assert float(chu_straggling_factor(0.0, 22)) == 0.0
+    tit = make_tit_target(tritium_ratio=1.5, thickness_um=3.0, dead_layer_um=0.0)
+    beam = BeamSpec(energy_kev=250.0, current_ma=8.0)
+    batch = simulate_beam_target_mc(beam, tit, n_ions=2_500, n_neutrons_export=1_000, seed=99)
+    assert 1.35e-6 <= batch.mean_range_m <= 1.70e-6
+    assert abs(batch.deposited_power_w - batch.beam_power_w) / batch.beam_power_w < 0.02
+
+    with pytest.raises(ValueError):
+        _make_medical_source_target("solid_tit", pol_t=0.85)
+
+
 def test_sloshing_mirror_axial_profile_and_low_activation_thermal():
-    """Sloshing-ion axial PDF integrates to 1 with turning-point peaking > 1.2; Be thermal limit > V-4Cr-4Ti."""
+    """Sloshing-ion axial PDF integrates to 1 with alias-free turning-point peaking; Be > V-4Cr-4Ti."""
     from beam_driven_fusion.constants import trapz
     from beam_driven_fusion.novel_d_low_activation_head import MATERIAL_SPECS, _max_safe_cw_power_w
     from beam_driven_fusion.novel_e_gdt_vns_axial_openmc import solve_sloshing_mirror_axial_profile
@@ -158,8 +188,27 @@ def test_sloshing_mirror_axial_profile_and_low_activation_thermal():
     z = np.asarray(prof["z_m"])
     p = np.asarray(prof["axial_pdf_per_m"])
     assert math.isclose(float(trapz(p, z)), 1.0, rel_tol=2e-2)
-    assert prof["turning_point_peaking_factor"] > 1.25
-    assert 0.3 < prof["z_peak_m"] < 1.9
+    assert prof["turning_point_peaking_factor"] > 1.5
+    assert 0.5 < prof["z_peak_m"] < 1.3
 
     powers = {s.key: _max_safe_cw_power_w(s) for s in MATERIAL_SPECS}
     assert powers["cu_ss316"] > powers["be_sic"] > powers["v4cr4ti_v4cr4ti"] > 1000.0
+
+
+def test_flux_frontier_spectra_normalization():
+    """Track 6 D-Li stripping and p-Pb spallation spectra normalize cleanly with realistic >8.5 MeV fractions."""
+    from beam_driven_fusion.constants import trapz
+    from beam_driven_fusion.flux_frontier import (
+        build_ifmif_d_li_stripping_spectrum,
+        build_spallation_spectrum,
+    )
+
+    e_dli, p_dli, f_gt20 = build_ifmif_d_li_stripping_spectrum(e_max_mev=45.0)
+    assert math.isclose(float(trapz(p_dli, e_dli)), 1.0, rel_tol=1e-3)
+    assert 0.10 <= f_gt20 <= 0.30
+
+    e_sp, p_sp = build_spallation_spectrum(e_max_mev=20.0)
+    assert math.isclose(float(trapz(p_sp, e_sp)), 1.0, rel_tol=1e-3)
+    # Spallation is predominantly low-energy evaporation (<8.5 MeV)
+    f_sp_gt8 = float(trapz(p_sp[e_sp >= 8.5], e_sp[e_sp >= 8.5]))
+    assert 0.03 <= f_sp_gt8 <= 0.25

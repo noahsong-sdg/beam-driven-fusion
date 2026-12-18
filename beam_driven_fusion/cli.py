@@ -65,17 +65,17 @@ def main() -> None:
         from .medical_targets import run_medical_anisotropy_study
 
         res = run_medical_anisotropy_study(out_dir)
-        print(json.dumps({k: v["deltas_vs_isotropic"] for k, v in res.items()}, indent=2))
+        print(json.dumps({k: v["deltas_vs_isotropic"] for k, v in res.items() if isinstance(v, dict) and "deltas_vs_isotropic" in v}, indent=2))
     elif args.track == "hybrid-bunker":
         from .hybrid_bunker import run_shine_hybrid_and_bunker
 
         res = run_shine_hybrid_and_bunker(out_dir)
         print(json.dumps(res["shine_subcritical_hybrid"], indent=2))
     elif args.track == "plasma-bridge":
-        from .plasma_bridge import run_cold_to_plasma_q_bridge
+        from .flux_frontier import run_track6_flux_frontier
 
-        res = run_cold_to_plasma_q_bridge(out_dir)
-        print(json.dumps(res["breakeven_thresholds_kev"], indent=2))
+        res = run_track6_flux_frontier(out_dir)
+        print(json.dumps(res["summary"], indent=2))
     elif args.track == "study-a":
         from .novel_a_medical_6d_opt import run_study_a_medical_6d_opt
 

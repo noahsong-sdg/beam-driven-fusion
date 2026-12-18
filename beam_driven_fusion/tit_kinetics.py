@@ -56,6 +56,8 @@ class ThermalState:
     surface_temp_c: float
     desorption_rate_per_h: float
     regime: str
+    irrad_area_m2: float = 0.0
+    dwell_fraction: float = 1.0
 
 
 def compute_tit_thermal_state(
@@ -65,8 +67,16 @@ def compute_tit_thermal_state(
     spot_radius_m: float | None = None,
     rpm: float = RPM_ROT,
     r_track_m: float = R_TRACK_M,
+    radial_sweep_m: float | None = None,
 ) -> ThermalState:
-    """1D composite conduction (TiT + Cu + water film) + Jaeger rotating-spot flash heating."""
+    """1D composite conduction (TiT + Cu + water film) + Jaeger rotating-spot flash heating.
+
+    Both bulk thermal conduction and D+ implantation kinetics share the exact same
+    swept annulus width `max(2 * spot_radius_m, radial_sweep_m)` on rotating targets.
+    Orbit-averaged Arrhenius thermal desorption weights the transient flash peak
+    temperature `T_bulk + dT_flash` strictly by the beam dwell fraction `f_dwell`
+    and the bulk background temperature `T_bulk` by `1 - f_dwell`.
+    """
     beam_power_w = (current_ma * 1e-3) * (energy_kev * 1e3)
     # IPR beam profile (Figs. 10-11): 10.8 mm x 7.4 mm on rotating target (r_eff ~ 4.5 mm),
     # defocused over 40 mm diameter stationary target disc (r_eff ~ 16 mm)
@@ -76,25 +86,37 @@ def compute_tit_thermal_state(
     peak_q = beam_power_w / max(spot_area, 1e-12)  # W/m^2
 
     if rotating:
-        # Beam sweeps an annulus of width ~2*spot_radius at mean radius r_track_m
-        annulus_area = 2.0 * math.pi * r_track_m * (2.0 * spot_radius_m)
-        eff_q = beam_power_w / max(annulus_area, spot_area)
+        # Swept annulus width shared identically with implantation kinetics
+        w_spot = 2.0 * spot_radius_m
+        annulus_width_m = max(w_spot, radial_sweep_m or 0.0)
+        irrad_area = 2.0 * math.pi * r_track_m * annulus_width_m
+        eff_q = beam_power_w / max(irrad_area, spot_area)
         r_th = T_TI_M / K_TI_WMK + T_CU_M / K_CU_WMK + 1.0 / H_WATER_ROT_WM2K
         bulk_c = T_COOLANT_C + eff_q * r_th
-        # Jaeger transient flash during single dwell tau = (2 * spot_radius) / v_track
+        # Jaeger transient flash during single dwell tau = w_spot / v_track
         v_track = 2.0 * math.pi * r_track_m * (rpm / 60.0)
-        tau_dwell = (2.0 * spot_radius_m) / max(v_track, 1e-6)
+        tau_dwell = w_spot / max(v_track, 1e-6)
         flash_c = (2.0 * peak_q / K_CU_WMK) * math.sqrt(ALPHA_CU_M2S * tau_dwell / math.pi)
+        # Fraction of each orbit a surface element sits under the beam spot
+        f_dwell = min(1.0, (w_spot / (2.0 * math.pi * r_track_m)) * (w_spot / annulus_width_m))
     else:
+        irrad_area = spot_area
         eff_q = peak_q
         # 2D radial spreading in 2 mm Cu backing softens pure 1D flux for stationary disc
         r_th = T_TI_M / K_TI_WMK + 0.72 * (T_CU_M / K_CU_WMK + 1.0 / H_WATER_STAT_WM2K)
         bulk_c = T_COOLANT_C + eff_q * r_th
         flash_c = 0.0
+        f_dwell = 1.0
 
     surf_c = bulk_c + flash_c
-    t_k = surf_c + 273.15
-    k_des_h = A_DESORP_PER_S * 3600.0 * math.exp(-EA_DESORP_K / t_k)
+    t_peak_k = surf_c + 273.15
+    t_bulk_k = bulk_c + 273.15
+    # Orbit-averaged Arrhenius desorption: peak flash applies only during f_dwell
+    k_des_peak_s = A_DESORP_PER_S * math.exp(-EA_DESORP_K / t_peak_k)
+    k_des_bulk_s = A_DESORP_PER_S * math.exp(-EA_DESORP_K / t_bulk_k)
+    k_des_s = f_dwell * k_des_peak_s + (1.0 - f_dwell) * k_des_bulk_s
+    k_des_h = k_des_s * 3600.0
+
     if surf_c < 160.0:
         regime = "safe"
     elif surf_c < 200.0:
@@ -112,6 +134,8 @@ def compute_tit_thermal_state(
         surface_temp_c=surf_c,
         desorption_rate_per_h=k_des_h,
         regime=regime,
+        irrad_area_m2=irrad_area,
+        dwell_fraction=f_dwell,
     )
 
 
@@ -141,12 +165,17 @@ def simulate_tit_implantation_kinetics(
     n_z: int = 80,
     n_t: int = 240,
     spot_radius_m: float | None = None,
+    radial_sweep_m: float | None = None,
 ) -> TiTDepletionHistory:
     """Solve 1D depth-resolved local-mixing D-for-T replacement + Arrhenius desorption.
 
     The surface TiO2 oxide layer (`z < dead_layer_um`) acts as a zero-flux diffusion
     barrier rather than a vacuum sink; hydrogen diffuses strictly within the active
     metallic TiH_x film `[dead_layer_um, thickness_um]`.
+
+    Uses the exact same irradiated area (`thermal.irrad_area_m2`) for both thermal
+    conduction and deuterium implantation, and weights rotating-target Arrhenius
+    desorption and diffusivity by the beam dwell fraction `f_dwell`.
     """
     eff_spot = (4.5e-3 if rotating else 16.0e-3) if spot_radius_m is None else spot_radius_m
     thermal = compute_tit_thermal_state(
@@ -154,6 +183,7 @@ def simulate_tit_implantation_kinetics(
         current_ma=current_ma,
         rotating=rotating,
         spot_radius_m=eff_spot,
+        radial_sweep_m=radial_sweep_m,
     )
 
     z_m = np.linspace(0.0, thickness_um * 1e-6, n_z)
@@ -185,14 +215,11 @@ def simulate_tit_implantation_kinetics(
     p_stop = np.exp(-0.5 * ((z_m - stop_z_m) / sigma_r) ** 2)
     p_stop /= max(float(_trapz(p_stop, z_m)), 1e-30)
 
-    # Effective time-averaged deuteron flux Phi_D [atoms / (m^2 s)] across irradiated area
-    # (Rotating 270 Ci target includes radial beam sweep across a ~2.2 cm annular band)
+    # Effective time-averaged deuteron flux Phi_D [atoms / (m^2 s)] across the exact same
+    # irradiated area used by the thermal conduction model (zero area mismatch).
     d_rate_s = (current_ma * 1e-3) / E_CHARGE
-    spot_area = math.pi * eff_spot * eff_spot
-    irrad_area = (
-        2.0 * math.pi * R_TRACK_M * max(2.0 * eff_spot, 0.022) if rotating else spot_area
-    )
-    phi_d = d_rate_s / irrad_area
+    irrad_area = thermal.irrad_area_m2
+    phi_d = d_rate_s / max(irrad_area, 1e-12)
 
     # Local implantation rate per Ti atom [H-atoms / (Ti * s)]
     s_imp = (phi_d * p_stop) / N_TI_M3
@@ -202,10 +229,16 @@ def simulate_tit_implantation_kinetics(
     c_d = np.zeros_like(c_t)
     c_t_init = c_t.copy()
 
-    # Temperature-dependent diffusivity in TiH_x: D(T) = D0 * exp(-E_diff / k_B T)
-    t_k = thermal.surface_temp_c + 273.15
-    d_diff = 1.8e-6 * math.exp(-5800.0 / t_k)
-    k_des_s = A_DESORP_PER_S * math.exp(-EA_DESORP_K / t_k)
+    # Orbit-averaged diffusivity and Arrhenius desorption in TiH_x:
+    # peak flash T applies only during dwell fraction f_dwell; bulk T applies for (1 - f_dwell).
+    t_peak_k = thermal.surface_temp_c + 273.15
+    t_bulk_k = thermal.bulk_temp_c + 273.15
+    f_dwell = thermal.dwell_fraction
+    d_diff = (
+        f_dwell * 1.8e-6 * math.exp(-5800.0 / t_peak_k)
+        + (1.0 - f_dwell) * 1.8e-6 * math.exp(-5800.0 / t_bulk_k)
+    )
+    k_des_s = thermal.desorption_rate_per_h / 3600.0
 
     # Precompute fusion reaction rate per unit stoichiometry at each depth
     sig_dt = dt_cross_section_m2(e_z)
@@ -216,13 +249,13 @@ def simulate_tit_implantation_kinetics(
     times_h = np.linspace(0.0, duration_h, n_t)
     dt_s = (times_h[1] - times_h[0]) * 3600.0 if n_t > 1 else 0.0
 
-    # Implicit tridiagonal diffusion operator strictly on active zone [i_act0:] with zero-flux BCs
+    # Exact unclamped implicit tridiagonal diffusion operator on active zone [i_act0:] with
+    # zero-flux Neumann BCs (backward Euler is unconditionally stable for all r_diff > 0).
     r_diff = d_diff * dt_s / (dz * dz)
-    r_eff = min(r_diff, 50.0)
-    diag = np.full(n_act, 1.0 + 2.0 * r_eff, dtype=np.float64)
-    diag[0] = 1.0 + r_eff
-    diag[-1] = 1.0 + r_eff
-    off = np.full(n_act - 1, -r_eff, dtype=np.float64)
+    diag = np.full(n_act, 1.0 + 2.0 * r_diff, dtype=np.float64)
+    diag[0] = 1.0 + r_diff
+    diag[-1] = 1.0 + r_diff
+    off = np.full(n_act - 1, -r_diff, dtype=np.float64)
 
     def _solve_tridiag(a: np.ndarray, b: np.ndarray, c: np.ndarray, rhs: np.ndarray) -> np.ndarray:
         n = len(b)
@@ -293,13 +326,22 @@ def simulate_tit_implantation_kinetics(
 def validate_ipr_benchmarks(n_ions: int = 4_000, seed: int = 42) -> Dict[str, object]:
     """Validate 3D MC beam_source.py against all 4 published IPR experimental figures.
 
-    Uses the plotted beam energies (100-250 keV) directly with zero empirical fudge factors.
+    Important modeling note on target conditioning parameters:
+    `dead_layer_um` (0.29 um stationary, 0.28 um rotating) and `bulk_retention`
+    (0.35 for the previously irradiated 48.6 Ci stationary disc, 1.0 for the fresh
+    270 Ci rotating disc) are calibrated effective surface-conditioning parameters
+    fitted to IPR conditioning data (surface TiO2 oxide dead layer and prior D-for-T
+    depletion), rather than zero-parameter ab-initio predictions.
     """
+    stat_dead_um = 0.29
+    stat_ret = 0.35
+    rot_dead_um = 0.28
+    rot_ret = 1.0
     stat_target = make_tit_target(
-        tritium_ratio=1.5, thickness_um=2.5, dead_layer_um=0.29, bulk_retention=0.35
+        tritium_ratio=1.5, thickness_um=2.5, dead_layer_um=stat_dead_um, bulk_retention=stat_ret
     )
     rot_target = make_tit_target(
-        tritium_ratio=1.5, thickness_um=2.5, dead_layer_um=0.28, bulk_retention=1.0
+        tritium_ratio=1.5, thickness_um=2.5, dead_layer_um=rot_dead_um, bulk_retention=rot_ret
     )
 
     fig15_rows = []
@@ -389,6 +431,18 @@ def validate_ipr_benchmarks(n_ions: int = 4_000, seed: int = 42) -> Dict[str, ob
         return float(np.mean([abs(r["rel_err"]) for r in rows]))
 
     return {
+        "calibration_parameters": {
+            "stationary_dead_layer_um": stat_dead_um,
+            "stationary_bulk_retention": stat_ret,
+            "rotating_dead_layer_um": rot_dead_um,
+            "rotating_bulk_retention": rot_ret,
+            "benchmark_ion_species": {"D+": 1.0},
+            "note": (
+                "dead_layer_um and bulk_retention are calibrated effective surface-conditioning "
+                "parameters fitted to IPR experimental target conditioning state (native TiO2 "
+                "oxide layer and prior D-implantation depletion), not uncalibrated ab-initio values."
+            ),
+        },
         "fig15_stationary_energy": fig15_rows,
         "fig16_stationary_current": fig16_rows,
         "fig19_rotating_energy": fig19_rows,
@@ -400,20 +454,31 @@ def validate_ipr_benchmarks(n_ions: int = 4_000, seed: int = 42) -> Dict[str, ob
             "fig20": _mape(fig20_rows),
         },
         "species_separation_comparison": {
+            "pure_d_plus_fractions": {"D+": 1.0},
+            "unseparated_ecris_fractions": dict(IPR_ECRIS_SPECIES),
             "pure_d_plus_yield_n_s": pure_250.total_yield_n_s,
             "unseparated_ecris_yield_n_s": mixed_250.total_yield_n_s,
             "yield_penalty_fraction": 1.0 - mixed_250.total_yield_n_s / max(pure_250.total_yield_n_s, 1e-30),
             "pure_mean_en_forward_mev": pure_250.mean_en_forward_mev,
             "pure_mean_en_90_mev": pure_250.mean_en_90_mev,
             "pure_mean_en_backward_mev": pure_250.mean_en_backward_mev,
+            "unseparated_mean_en_forward_mev": mixed_250.mean_en_forward_mev,
+            "unseparated_mean_en_90_mev": mixed_250.mean_en_90_mev,
+            "unseparated_mean_en_backward_mev": mixed_250.mean_en_backward_mev,
         },
         "lifetime_comparison_250keV_8mA": {
+            "rotating_bulk_temp_c": rot_life.thermal.bulk_temp_c,
+            "rotating_flash_temp_c": rot_life.thermal.flash_temp_c,
             "rotating_surface_temp_c": rot_life.thermal.surface_temp_c,
+            "rotating_dwell_fraction": rot_life.thermal.dwell_fraction,
+            "rotating_annulus_area_cm2": rot_life.thermal.irrad_area_m2 * 1e4,
+            "rotating_orbit_avg_desorption_per_h": rot_life.thermal.desorption_rate_per_h,
             "rotating_half_life_h": rot_life.half_life_h,
             "rotating_regime": rot_life.thermal.regime,
             "rotating_final_dd_fraction": float(
                 rot_life.dd_yield_n_s[-1] / max(rot_life.dt_yield_n_s[-1] + rot_life.dd_yield_n_s[-1], 1e-30)
             ),
+            "stationary_spot_area_cm2": stat_life.thermal.irrad_area_m2 * 1e4,
             "stationary_surface_temp_c": stat_life.thermal.surface_temp_c,
             "stationary_half_life_h": stat_life.half_life_h,
             "stationary_regime": stat_life.thermal.regime,

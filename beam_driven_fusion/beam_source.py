@@ -4,7 +4,9 @@ The beam-driven counterpart to `openmc-plasma-source`:
 - Transports 3D deuteron histories (D+, D2+, D3+ molecular ion breakup at surface)
   through solid (TiT, LiT), liquid (Li/LiT), or spatially varying gas targets rho(r,z)
 - Models Geant4/ICRU49 electronic stopping + Ziegler universal nuclear stopping,
-  Bohr/Chu energy-loss straggling, and multiple Coulomb angular scattering
+  Bohr/Chu electronic energy-loss straggling, and exact small-angle elastic
+  nuclear-scattering angular transport variance:
+  d<theta_lab^2>/ds = sum_s (m_s / m_proj) * n_s * S_{n,s}(E) / E
 - Computes volumetric beam heating q'''(r,z) [W/m^3] on an (r,z) grid for 2-way CFD coupling
 - Samples exact relativistic 2-body D(T,n)4He neutron emissions with lab energy-angle
   correlation and Kulsrud (1982) spin-polarized angular emission
@@ -217,17 +219,24 @@ def simulate_beam_target_mc(
     beam: BeamSpec,
     target: TargetMedium,
     n_ions: int = 8_000,
-    n_neutrons_export: int = 50_000,
+    n_neutrons_export: int = 100_000,
     n_steps: int = 160,
     seed: int = 42,
     r_edges_m: Optional[np.ndarray] = None,
     z_edges_m: Optional[np.ndarray] = None,
     target_origin_cm: Tuple[float, float, float] = (0.0, 0.0, 0.0),
+    e_cutoff_kev: float = 0.5,
 ) -> NeutronSourceBatch:
     """Run vectorized 3D Monte Carlo deuteron slowing-down and sample 6D D-T neutrons.
 
     Uses track-length estimator for D-T fusion probability along each ion step so
     even rare reactions (p ~ 1e-5) achieve <0.3% statistical variance with 8,000 ions.
+
+    Angular deflection uses the exact small-angle elastic nuclear-scattering transport
+    variance d<theta_lab^2>/ds = sum_s (m_s / m_D) * n_s * S_{n,s}(E) / E coupled with
+    Bohr-Chu electronic energy straggling (matching Lewis 1950 continuous-slowing-down
+    transport; full binary-collision codes such as SRIM additionally include discrete
+    single large-angle Rutherford backscattering tails).
     """
     rng = np.random.default_rng(seed)
 
@@ -321,18 +330,14 @@ def simulate_beam_target_mc(
         else:
             rho_scale = np.ones(idx.size, dtype=np.float64)
 
-        # Compute total dE/ds [keV/m], straggling variance [keV^2/m], nuclear dE/ds for MCS, and n_T
-        dedx = np.zeros(idx.size, dtype=np.float64)
-        dedx_nuc = np.zeros(idx.size, dtype=np.float64)
-        omega2_per_m = np.zeros(idx.size, dtype=np.float64)
+        # Compute initial dE/ds [keV/m] and n_T at step start to choose adaptive step ds
+        dedx_start = np.zeros(idx.size, dtype=np.float64)
         n_t_local = np.zeros(idx.size, dtype=np.float64)
 
         for sp in target.species:
             n_loc = sp.number_density_m3 * rho_scale
-            se, sn, st = atomic_stopping_kev_m2(e_act, sp.z, sp.mass_u)
-            dedx += n_loc * st
-            dedx_nuc += n_loc * sn
-            omega2_per_m += n_loc * bohr_straggling_kev2_m2(sp.z) * chu_straggling_factor(e_act, sp.z)
+            _, _, st = atomic_stopping_kev_m2(e_act, sp.z, sp.mass_u)
+            dedx_start += n_loc * st
             if sp.is_tritium:
                 n_t_local += n_loc
 
@@ -345,11 +350,27 @@ def simulate_beam_target_mc(
         # Clip step to remaining thickness along z (if moving forward)
         dz_rem = np.where(u_act[:, 2] > 1e-6, (target.thickness_m - z_act) / np.maximum(u_act[:, 2], 1e-6), ds_base)
         ds = np.minimum(ds_base, np.maximum(0.0, dz_rem))
-        # Also limit step so fractional energy loss <= 15% when above 5 keV
-        ds_e = np.where(dedx > 1e-30, 0.15 * np.maximum(e_act, 5.0) / np.maximum(dedx, 1e-30), ds)
+        # Limit step so fractional energy loss <= 15% when above 5 keV
+        ds_e = np.where(dedx_start > 1e-30, 0.15 * np.maximum(e_act, 5.0) / np.maximum(dedx_start, 1e-30), ds)
         ds = np.minimum(ds, ds_e)
 
-        # Mean + straggled energy loss
+        # Midpoint predictor energy for 2nd-order accurate stopping, straggling & elastic MCS
+        e_pred = np.maximum(0.5, e_act - 0.5 * dedx_start * ds)
+        dedx = np.zeros(idx.size, dtype=np.float64)
+        mcs_coeff = np.zeros(idx.size, dtype=np.float64)
+        omega2_per_m = np.zeros(idx.size, dtype=np.float64)
+
+        for sp in target.species:
+            n_loc = sp.number_density_m3 * rho_scale
+            _, sn, st = atomic_stopping_kev_m2(e_pred, sp.z, sp.mass_u)
+            dedx += n_loc * st
+            # Exact small-angle lab elastic transport variance coefficient:
+            # Delta E / E = [m1*m2/(m1+m2)^2] * theta_cm^2 and theta_lab = [m2/(m1+m2)] * theta_cm
+            # => d<theta_lab^2>/ds = sum_s (m_s / m_proj) * n_s * S_{n,s}(E) / E
+            mcs_coeff += (sp.mass_u / M_D_U) * (n_loc * sn)
+            omega2_per_m += n_loc * bohr_straggling_kev2_m2(sp.z) * chu_straggling_factor(e_pred, sp.z)
+
+        # Mean + Bohr-Chu straggled energy loss
         de_mean = dedx * ds
         sigma_de = np.sqrt(np.maximum(0.0, omega2_per_m * ds))
         de = de_mean + rng.normal(0.0, sigma_de)
@@ -384,10 +405,11 @@ def simulate_beam_target_mc(
             bank_ed.append(e_mid[has_rxn].astype(np.float32))
             bank_w.append(dp[has_rxn].astype(np.float64))
 
-        # Multiple Coulomb angular scattering (nuclear-stopping-driven RMS deflection)
-        # <theta^2> ~ (M_target / (M_D + M_target)) * (2 * dE_nuc / E) scaled by nuclear energy transfer
-        theta_rms = np.sqrt(np.clip(0.5 * (dedx_nuc * ds) / np.maximum(e_mid, 1.0), 0.0, 0.25))
-        theta_scat = rng.rayleigh(theta_rms / math.sqrt(2.0))
+        # Exact small-angle elastic nuclear-scattering angular transport variance:
+        # d<theta_lab^2> = sum_s (m_s / m_D) * (n_s * S_{n,s}(E) / E) * ds
+        dtheta2 = (mcs_coeff * ds) / np.maximum(e_mid, 1.0)
+        theta_rms = np.sqrt(np.clip(dtheta2, 0.0, 2.0))
+        theta_scat = np.minimum(rng.rayleigh(theta_rms / math.sqrt(2.0)), math.pi)
         phi_scat = rng.uniform(0.0, 2.0 * math.pi, size=idx.size)
         u_new = _rotate_around_axis(u_act, np.cos(theta_scat), phi_scat)
 
@@ -395,13 +417,34 @@ def simulate_beam_target_mc(
         p_new = p_act + ds[:, None] * u_act
         e_new = e_act - de
 
+        # For ions stopping inside the target (e_new <= e_cutoff_kev), deposit residual kinetic
+        # energy into the stopping bin so total deposited energy is strictly conserved.
+        stopped_inside = (
+            (e_new <= e_cutoff_kev)
+            & (p_new[:, 2] >= 0.0)
+            & (p_new[:, 2] < target.thickness_m - 1e-12)
+        )
+        if np.any(stopped_inside):
+            e_resid = e_new[stopped_inside]
+            deposited_kev_total += float(np.sum(e_resid))
+            if track_heating:
+                p_stop = p_new[stopped_inside]
+                r_stop = np.hypot(p_stop[:, 0], p_stop[:, 1])
+                z_stop = p_stop[:, 2]
+                ir_s = np.searchsorted(r_edges_m, r_stop) - 1
+                iz_s = np.searchsorted(z_edges_m, z_stop) - 1
+                in_g = (ir_s >= 0) & (ir_s < nr) & (iz_s >= 0) & (iz_s < nz)
+                if np.any(in_g):
+                    np.add.at(edep_kev_grid, (ir_s[in_g], iz_s[in_g]), e_resid[in_g])
+            e_new = np.where(stopped_inside, 0.0, e_new)
+
         pos[idx] = p_new
         vel_dir[idx] = u_new
         energy[idx] = e_new
         ion_weight[idx] = w_new
 
-        # Kill ions that stopped (< 1.5 keV) or exited target [0, thickness_m]
-        exited = (e_new <= 1.5) | (p_new[:, 2] >= target.thickness_m - 1e-12) | (p_new[:, 2] < 0.0)
+        # Kill ions that stopped (<= e_cutoff_kev) or exited target [0, thickness_m]
+        exited = (e_new <= e_cutoff_kev) | (p_new[:, 2] >= target.thickness_m - 1e-12) | (p_new[:, 2] < 0.0)
         if np.any(exited):
             done_idx = idx[exited]
             final_z[done_idx] = np.clip(p_new[exited, 2], 0.0, target.thickness_m)

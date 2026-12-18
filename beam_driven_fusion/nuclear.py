@@ -4,7 +4,7 @@ Provides:
 - Bosch-Hale (1992) D(T,n)4He and D(D,n)3He fusion cross sections
 - Geant4 v11.4.0 ICRU49 electronic + Ziegler (1985) universal nuclear stopping
   for deuterons in H/D/T (Z=1), Li (Z=3), O (Z=8), Ti (Z=22), Cu (Z=29)
-- Bohr/Chu energy-loss straggling & Highland/Moliere multiple Coulomb scattering
+- Bohr/Chu electronic energy-loss straggling (vanishing smoothly as E -> 0)
 - Exact relativistic 2-body D(T,n)4He lab kinematics (neutron & alpha energy,
   lab emission angle, differential solid-angle Jacobian)
 - Exact Kulsrud (1982) spin-polarized D-T differential cross-section PDF
@@ -178,12 +178,17 @@ def bohr_straggling_kev2_m2(z_target: int) -> float:
 
 
 def chu_straggling_factor(energy_kev: np.ndarray | float, z_target: int) -> np.ndarray:
-    """Low-energy Chu/Yang suppression of Bohr straggling (approaches 1 at high v/v_0)."""
-    e = np.maximum(np.asarray(energy_kev, dtype=np.float64), 0.1)
-    # Bohr velocity for deuteron corresponds to E_D ~ 50 keV (v_0 = c/137)
-    # Scaled velocity parameter x = v^2 / (v_0^2 Z_target^(4/3))
-    x = (e / 50.0) / (float(z_target) ** (4.0 / 3.0))
-    return 1.0 / (1.0 + 0.5 / (x + 0.15))
+    """Low-energy Chu/Lindhard-Scharff suppression of Bohr straggling.
+
+    Vanishes smoothly as sqrt(E) when E -> 0 (no artificial non-zero floor) and
+    saturates smoothly to 1.0 in the high-velocity Bohr regime.
+    """
+    e = np.maximum(np.asarray(energy_kev, dtype=np.float64), 0.0)
+    # Bohr velocity for deuteron corresponds to E_D ~ 50 keV (v_0 = c/137).
+    # Lindhard-Scharff scaled velocity parameter x = (v / v_0)^2 / Z_target.
+    x = (e / 50.0) / float(z_target)
+    u = 1.36 * np.sqrt(x)
+    return u / np.sqrt(1.0 + u * u)
 
 
 # ---------------------------------------------------------------------------

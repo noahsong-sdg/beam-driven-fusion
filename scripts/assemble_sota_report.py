@@ -11,9 +11,9 @@ import argparse
 import json
 from pathlib import Path
 
+from beam_driven_fusion.flux_frontier import run_track6_flux_frontier
 from beam_driven_fusion.ipr_neutronics import run_ipr_dagmc_neutronics
 from beam_driven_fusion.medical_targets import run_medical_anisotropy_study
-from beam_driven_fusion.plasma_bridge import run_cold_to_plasma_q_bridge
 from beam_driven_fusion.plotting import (
     plot_track1_ipr_and_r2s,
     plot_track2_gas_jet_blooming,
@@ -37,7 +37,7 @@ def main() -> None:
     figs.mkdir(parents=True, exist_ok=True)
 
     # Track 1A (fast 3D MC)
-    t1a_path = runs / "phase1" / "ipr_benchmark.json"
+    t1a_path = runs / "phase1" / "ipr_mc_report.json"
     if args.refresh_track1 or not t1a_path.exists():
         t1a = validate_ipr_benchmarks(n_ions=6_000, seed=42)
         t1a_path.parent.mkdir(parents=True, exist_ok=True)
@@ -71,10 +71,10 @@ def main() -> None:
     # Track 5B (SHINE subcritical hybrid + bunker ICRP-116 shielding)
     t5b = json.loads((runs / "phase3" / "hybrid_bunker" / "hybrid_bunker_report.json").read_text())
 
-    # Track 6 (2D implicit Fokker-Planck cold-to-plasma bridge)
-    t6_path = runs / "phase3" / "plasma_bridge" / "plasma_bridge_report.json"
+    # Track 6 (Maximum 14-MeV Neutron Flux Frontier + OpenMC JENDL-5 Spectrum Shootout + 2D FP)
+    t6_path = runs / "phase3" / "plasma_bridge" / "flux_frontier_report.json"
     if not t6_path.exists():
-        t6 = run_cold_to_plasma_q_bridge(runs / "phase3" / "plasma_bridge")
+        t6 = run_track6_flux_frontier(runs / "phase3" / "plasma_bridge")
     else:
         t6 = json.loads(t6_path.read_text())
 

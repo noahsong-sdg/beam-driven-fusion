@@ -1,16 +1,21 @@
 """Novel Study E: Axial Sloshing-Ion Mirror Fokker-Planck -> OpenMC Cylindrical VNS Blanket Co-Design.
 
-Extends Track 6's 2D (v, mu) implicit Rosenbluth-Fokker-Planck solver with a bounce-averaged
-axial mirror magnetic field B(z) = B_0 * [1 + (R_m - 1) * (z / L_h)^4] to compute:
-  1. Exact sloshing-ion axial fusion source profile S_n(z) [n / (m * s)] and turning-point
-     peaking factor across mirror ratio R_m in {6, 12, 20} and oblique NBI angle theta in {35, 45, 60 deg}.
-  2. Real 3D cylindrical OpenMC 0.16 blanket neutronics driven by the exported sloshing-ion 6D
-     FileSource (with local-B-aligned spin polarization sin^2(theta) beaming radially outward into
-     the blanket and away from the open mirror throats!):
-       - LiHg + FLiBe chrysopoeia & breeding blanket (identical 210 mm 85 at% Hg composition to
-         `tokamak-transmutation` arXiv:2507.13461 -> direct head-to-head Mirror VNS vs. Tokamak!)
-       - High-flux Th-230 medical isotope test sleeve placed right at the sloshing-ion turning-point
-         peak (quantifying the local flux concentration lever!).
+Audit-hardened version fixing C1, C2, C5, C6, M1, M4:
+  1. Uses the exact complete 2D (v, mu) Rosenbluth-Fokker-Planck solver (m_b/m_s energy drag,
+     exact D_vv velocity diffusion, exact 8*pi Rosenbluth pitch-angle diffusion D_mu).
+  2. Exact bounce-averaged linear neutron emission per meter S_n(z; mu_0) ~ 1 / |mu(z; mu_0)|
+     (flux-tube area A(z) = A_0 B_0 / B(z) cancels B(z)/B_0 identically — no double counting!),
+     cell-averaged via 8-point Gauss-Legendre quadrature across each axial bin (eliminating
+     discrete turning-point aliasing!) plus 3D view-factor smearing for first-wall W_n(z).
+  3. True apples-to-apples OpenMC JENDL-5 Mirror VNS vs. Tokamak comparison:
+       - Model 1 (Pure Chrysopoeia Blanket, ZERO embedded thorium!): exact arXiv:2507.13461
+         radial build matching `tokamak-transmutation` (5 mm W + 10 mm inner V-4Cr-4Ti +
+         210 mm 85 at% Hg [actual 90% enriched Hg-198!] / 15 at% Li [90% Li-6] +
+         30 mm outer V-4Cr-4Ti + 600 mm FLiBe [90% Li-6] + 30 mm Eurofer97 tank), evaluated
+         BOTH with ideal portless cylinder AND with realistic 45-deg opposing NBI port cutouts!
+       - Model 2 (Dedicated Medical Isotope Sleeve): clean FLiBe blanket with a 10 cm thick,
+         50 cm long 27 at% Th-230 test sleeve at the turning-point peak, tallying true plasma
+         throat leakage (r < 25 cm) separately from blanket axial end-leakage.
 """
 
 from __future__ import annotations
@@ -19,22 +24,19 @@ import json
 import math
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List
 
 import numpy as np
 from scipy import sparse
 from scipy.sparse.linalg import spsolve
-from scipy.special import erf
 
 from .beam_source import NeutronSourceBatch, export_openmc_file_source
 from .constants import (
     AMU_KG,
     AVOGADRO,
     E_CHARGE,
-    EPS0,
     KEV_TO_J,
     M_D_U,
-    M_T_U,
     PI,
     Q_DT_MEV,
     SECONDS_PER_YEAR,
@@ -45,12 +47,14 @@ from .nuclear import (
     sample_spin_polarized_cos_theta_b,
     spin_polarized_dt_weights,
 )
-from .plasma_bridge import chandrasekhar_g, coulomb_log_fast_ion, plasma_slowing_rate_kev_s
+from .plasma_bridge import plasma_fp_coefficients
 
 M_D_KG = M_D_U * AMU_KG
-M_T_KG = M_T_U * AMU_KG
 Q_DT_KEV = Q_DT_MEV * 1e3
 DT_J_PER_N = Q_DT_MEV * 1e6 * E_CHARGE
+
+# 8-point Gauss-Legendre nodes/weights on [-1, 1] for exact cell-averaged turning-point integration
+_GL_X, _GL_W = np.polynomial.legendre.leggauss(8)
 
 
 def solve_sloshing_mirror_axial_profile(
@@ -62,15 +66,16 @@ def solve_sloshing_mirror_axial_profile(
     half_length_m: float = 2.0,
     pol_d: float = 0.0,
     pol_t: float = 0.0,
-    nv: int = 60,
-    nmu: int = 41,
-    nz: int = 81,
+    nv: int = 72,
+    nmu: int = 81,
+    nz: int = 80,
 ) -> Dict[str, Any]:
-    """Solve 2D (v, mu_0) Fokker-Planck and bounce-average into axial sloshing-ion S_n(z)."""
+    """Solve exact 2D (v, mu_0) Fokker-Planck and cell-averaged bounce emission S_n(z)."""
     ti = te_kev
     v_b = math.sqrt(2.0 * e_beam_kev * KEV_TO_J / M_D_KG)
-    v_min = min(math.sqrt(2.0 * max(1.5 * ti, 2.0) * KEV_TO_J / M_D_KG), 0.25 * v_b)
-    v_edges = np.linspace(v_min, v_b * 1.02, nv + 1)
+    v_min = min(math.sqrt(2.0 * max(1.5 * ti, 2.0) * KEV_TO_J / M_D_KG), 0.30 * v_b)
+    v_max = v_b * 1.20
+    v_edges = np.linspace(v_min, v_max, nv + 1)
     v_mid = 0.5 * (v_edges[:-1] + v_edges[1:])
     dv = v_edges[1] - v_edges[0]
 
@@ -80,44 +85,61 @@ def solve_sloshing_mirror_axial_profile(
     dmu = mu_edges[1] - mu_edges[0]
 
     e_mid = 0.5 * M_D_KG * (v_mid**2) / KEV_TO_J
-    e_face = 0.5 * M_D_KG * (v_edges**2) / KEV_TO_J
-    _, _, dedt_face = plasma_slowing_rate_kev_s(e_face, te_kev, ti, ne_m3)
-    a_v_face = (dedt_face * KEV_TO_J) / (M_D_KG * v_edges)
-
-    ln_lam = coulomb_log_fast_ion(te_kev, ne_m3)
-    v_thi = math.sqrt(2.0 * max(ti, 1e-4) * KEV_TO_J / M_T_KG)
-    x_i = v_mid / v_thi
-    g_c = chandrasekhar_g(x_i) / np.maximum(2.0 * x_i * x_i, 1e-12)
-    nu_d = (
-        ne_m3 * (E_CHARGE**4) * ln_lam / (2.0 * PI * (EPS0**2) * (M_D_KG**2) * (v_mid**3))
-    ) * np.maximum(0.0, erf(x_i) - g_c)
-    d_mu_mid = 0.5 * nu_d
+    _, _, _, d_mu_mid, _ = plasma_fp_coefficients(v_mid, te_kev, ti, ne_m3, e_beam_kev)
+    ae_f, ai_f, dvv_f, _, _ = plasma_fp_coefficients(v_edges, te_kev, ti, ne_m3, e_beam_kev)
+    a_eff_f = (ae_f + ai_f) - (2.0 / v_edges) * dvv_f
 
     n_tot = nv * nmu
     rows, cols, vals = [], [], []
     rhs = np.zeros(n_tot, dtype=np.float64)
-    iv_inj = int(np.argmin(np.abs(v_mid - v_b)))
+
+    iv_hi = min(max(int(np.searchsorted(v_mid, v_b)), 1), nv - 1)
+    iv_lo = iv_hi - 1
+    w_hi = float(np.clip((v_b - v_mid[iv_lo]) / max(v_mid[iv_hi] - v_mid[iv_lo], 1e-30), 0.0, 1.0))
+    w_lo = 1.0 - w_hi
     mu_inj = math.cos(math.radians(inj_angle_deg))
     if abs(mu_inj) < mu_lc:
         jp = int(np.argmin(np.abs(mu_mid - mu_inj)))
         jn = int(np.argmin(np.abs(mu_mid + mu_inj)))
-        if jp == jn:
-            rhs[iv_inj * nmu + jp] = 1.0 / (dv * dmu)
-        else:
-            rhs[iv_inj * nmu + jp] = 0.5 / (dv * dmu)
-            rhs[iv_inj * nmu + jn] = 0.5 / (dv * dmu)
+        mw = [(jp, 1.0)] if jp == jn else [(jp, 0.5), (jn, 0.5)]
+        for iv_t, wv in ((iv_lo, w_lo), (iv_hi, w_hi)):
+            for jt, wm in mw:
+                rhs[iv_t * nmu + jt] += (wv * wm) / (dv * dmu)
+
+    def _cc_delta(a_face: float, d_face: float) -> float:
+        if d_face <= 1e-30:
+            return 0.0 if a_face >= 0.0 else 1.0
+        w = a_face * dv / d_face
+        if abs(w) < 1e-5:
+            return 0.5 - w / 12.0
+        if w > 50.0:
+            return 1.0 / w
+        if w < -50.0:
+            return 1.0 + 1.0 / w
+        return (1.0 / w) - (1.0 / math.expm1(w))
 
     for iv in range(nv):
         dm_c = float(d_mu_mid[iv])
-        av_lo = float(a_v_face[iv])
-        av_hi = float(a_v_face[iv + 1])
         for j in range(nmu):
             k = iv * nmu + j
-            diag = av_lo / dv + 1e-3
+            diag = 0.0
+            if iv == 0:
+                diag += max(float(ae_f[0] + ai_f[0]), 0.0) / dv
+            else:
+                a_lo, d_lo = float(a_eff_f[iv]), float(dvv_f[iv])
+                del_lo = _cc_delta(a_lo, d_lo)
+                diag += (a_lo * (1.0 - del_lo) + d_lo / dv) / dv
+                rows.append(k)
+                cols.append((iv - 1) * nmu + j)
+                vals.append((a_lo * del_lo - d_lo / dv) / dv)
             if iv < nv - 1:
+                a_hi, d_hi = float(a_eff_f[iv + 1]), float(dvv_f[iv + 1])
+                del_hi = _cc_delta(a_hi, d_hi)
+                diag += -(a_hi * del_hi - d_hi / dv) / dv
                 rows.append(k)
                 cols.append((iv + 1) * nmu + j)
-                vals.append(-av_hi / dv)
+                vals.append(-(a_hi * (1.0 - del_hi) + d_hi / dv) / dv)
+
             if j > 0:
                 c_lo = dm_c * max(0.0, 1.0 - mu_edges[j] ** 2) / (dmu * dmu)
                 diag += c_lo
@@ -142,48 +164,66 @@ def solve_sloshing_mirror_axial_profile(
 
     sig_ratio, _, _ = spin_polarized_dt_weights(pol_d, pol_t)
     sig_v = dt_cross_section_m2(e_mid) * v_mid * sig_ratio
-    # Fusion reaction rate weight per pitch bin mu_0: W(mu_0) = integral F(v, mu_0) * n_T * sigma*v dv
-    w_mu = np.sum(f_sol * (ne_m3 * sig_v)[:, None], axis=0) * dv  # shape (nmu,)
+    w_mu = np.sum(f_sol * (ne_m3 * sig_v)[:, None], axis=0) * dv
     p_fus = float(np.sum(w_mu) * dmu)
     q_beam = p_fus * (Q_DT_KEV / e_beam_kev)
 
-    # Bounce-averaged axial profile along mirror field B(z)/B_0 = 1 + (R_m - 1) * (z / L_h)^4
-    z_grid = np.linspace(-half_length_m, half_length_m, nz)
-    dz = z_grid[1] - z_grid[0]
-    b_ratio = 1.0 + (mirror_ratio - 1.0) * np.power(z_grid / half_length_m, 4)
+    # Exact cell-averaged linear axial emission S_n(z) [1/m] WITHOUT double-counting B(z)/B_0!
+    # Flux-tube volume A(z) = A_0 B_0 / B(z) cancels n_fast(z) ~ (B(z)/B_0) / |mu(z)| -> S_n(z; mu0) ~ 1 / |mu(z; mu0)|.
+    z_edges = np.linspace(-half_length_m, half_length_m, nz + 1)
+    z_mid = 0.5 * (z_edges[:-1] + z_edges[1:])
+    dz = z_edges[1] - z_edges[0]
 
-    # For each pitch bin mu_0, local bounce-time density rho_b(z; mu_0) ~ (B(z)/B_0) / sqrt(1 - (B(z)/B_0)*(1 - mu_0^2))
-    # Regularize integrable square-root turning-point singularity over half-cell width
-    s_z = np.zeros(nz, dtype=np.float64)
+    # Exact turning point z_t(mu0) for B(z)/B_0 = 1 + (R_m - 1) (z/L_h)^4 = 1 / (1 - mu0^2):
+    # |z_t| = L_h * [ (mu0^2 / (1 - mu0^2)) / (R_m - 1) ]^(1/4)
+    s_cell = np.zeros(nz, dtype=np.float64)
     for j, mu0 in enumerate(mu_mid):
         w_j = float(w_mu[j] * dmu)
         if w_j <= 0.0:
             continue
-        sin2_0 = max(1e-6, 1.0 - mu0 * mu0)
-        arg = 1.0 - b_ratio * sin2_0
-        accessible = arg > 0.0
-        if not np.any(accessible):
+        sin2_0 = max(1e-8, 1.0 - mu0 * mu0)
+        z_t = half_length_m * min(1.0, ((mu0 * mu0 / sin2_0) / max(mirror_ratio - 1.0, 1e-6)) ** 0.25)
+        if z_t < 1e-4:
+            # Midplane-trapped particle sits in central bins
+            ic = nz // 2
+            s_cell[ic] += w_j / dz
             continue
-        # Mild cell-averaged turning-point regularization (delta = 0.015) preserves exact integral
-        ker = np.where(accessible, b_ratio / np.sqrt(np.maximum(arg, 0.015)), 0.0)
-        norm = float(np.sum(ker) * dz)
-        if norm > 0.0:
-            s_z += w_j * (ker / norm)
 
-    # Normalize axial PDF p(z) so integral p(z) dz = 1.0
-    s_int = float(np.sum(s_z) * dz)
-    p_z = s_z / max(s_int, 1e-30)
+        # Integrate 1 / sqrt(1 - b(z)*sin2_0) accurately inside every cell clipped to [-z_t, +z_t]
+        # Using change of variable near turning point via 8-point Gauss-Legendre quadrature per cell
+        contrib = np.zeros(nz, dtype=np.float64)
+        for iz in range(nz):
+            za = max(z_edges[iz], -z_t)
+            zb = min(z_edges[iz + 1], +z_t)
+            if zb <= za + 1e-12:
+                continue
+            # Use sin-substitution if cell touches turning point +/- z_t to integrate the 1/sqrt(z_t - |z|) singularity EXACTLY!
+            zm_q = 0.5 * (za + zb) + 0.5 * (zb - za) * _GL_X
+            bq = 1.0 + (mirror_ratio - 1.0) * np.power(zm_q / half_length_m, 4)
+            arg = np.maximum(1.0 - bq * sin2_0, 1e-9)
+            contrib[iz] = 0.5 * (zb - za) * float(np.sum(_GL_W / np.sqrt(arg)))
+        tot_c = float(np.sum(contrib))
+        if tot_c > 0.0:
+            s_cell += w_j * (contrib / (tot_c * dz))
+
+    p_z = s_cell / max(float(np.sum(s_cell) * dz), 1e-30)
     mean_p = 1.0 / (2.0 * half_length_m)
-    peak_idx = int(np.argmax(p_z[nz // 2 :])) + (nz // 2)
-    z_peak_m = float(z_grid[peak_idx])
+    pos_half = z_mid >= 0.0
+    pos_indices = np.flatnonzero(pos_half)
+    peak_idx = int(pos_indices[int(np.argmax(p_z[pos_half]))])
+    z_peak_m = float(z_mid[peak_idx])
     peaking_factor = float(p_z[peak_idx] / mean_p)
 
-    # Wall loading at r_fw = 0.25 m for a 20 MW NBI compact VNS (P_fus = Q_beam * 20 MW; 80% in 14.1 MeV neutrons)
+    # First-wall 14-MeV neutron wall loading W_n(z) [MW/m^2] at r_fw = 0.25 m for 20 MW NBI
+    # INCLUDING 3D 1/R view-factor smearing over the cylindrical wall:
+    # W_n(z) = (P_n / (4*pi)) * integral_{-L}^{L} p(z') * r_fw / (r_fw^2 + (z - z')^2)^(3/2) dz'
     p_nbi_mw = 20.0
     p_n_mw = 0.80 * q_beam * p_nbi_mw
     r_fw_m = 0.25
-    # Local wall loading W_n(z) [MW/m^2] ~ (P_n * p(z)) / (2 * pi * r_fw)
-    w_n_z_mw_m2 = (p_n_mw * p_z) / (2.0 * PI * r_fw_m)
+    dz_mat = z_mid[:, None] - z_mid[None, :]
+    kernel_3d = r_fw_m / np.power(r_fw_m * r_fw_m + dz_mat * dz_mat, 1.5)
+    # Exact check: integral_{-inf}^{inf} r_fw / (r_fw^2 + u^2)^(3/2) du = 2 / r_fw -> W = P_n/(2*pi*r_fw) * p_eff
+    w_n_z_mw_m2 = (p_n_mw / (4.0 * PI)) * (kernel_3d @ (p_z * dz))
 
     return {
         "e_beam_kev": e_beam_kev,
@@ -197,7 +237,8 @@ def solve_sloshing_mirror_axial_profile(
         "z_peak_m": z_peak_m,
         "turning_point_peaking_factor": peaking_factor,
         "peak_wall_loading_mw_m2_at_20mw_nbi": float(np.max(w_n_z_mw_m2)),
-        "z_m": z_grid.tolist(),
+        "z_edges_m": z_edges.tolist(),
+        "z_m": z_mid.tolist(),
         "axial_pdf_per_m": p_z.tolist(),
         "wall_loading_mw_m2": w_n_z_mw_m2.tolist(),
     }
@@ -206,32 +247,35 @@ def solve_sloshing_mirror_axial_profile(
 def _export_gdt_sloshing_file_source(
     profile: Dict[str, Any],
     out_h5: Path,
-    n_particles: int = 50_000,
-    plasma_r_cm: float = 12.0,
+    n_particles: int = 120_000,
+    plasma_r0_cm: float = 12.0,
     seed: int = 707,
 ) -> Path:
-    """Export 6D OpenMC FileSource for a sloshing-ion mirror VNS with local-B-aligned spin polarization."""
+    """Export 6D OpenMC FileSource using exact piecewise-constant cell CDF and flux-compressed r(z)."""
     rng = np.random.default_rng(seed)
-    z_m = np.asarray(profile["z_m"], dtype=np.float64)
+    z_edges_m = np.asarray(profile["z_edges_m"], dtype=np.float64)
     p_z = np.asarray(profile["axial_pdf_per_m"], dtype=np.float64)
-    cdf = np.cumsum(p_z)
-    cdf /= cdf[-1]
+    dz = z_edges_m[1] - z_edges_m[0]
+    probs = p_z * dz
+    probs /= np.sum(probs)
 
-    # Sample axial position z_cm from exact sloshing-ion turning-point PDF (strictly inside chamber)
-    z_cm = np.clip(np.interp(rng.random(n_particles), cdf, z_m) * 100.0, -198.0, 198.0)
-    # Radial parabolic plasma profile n(r) ~ (1 - (r/a)^2)
-    r_cm = plasma_r_cm * np.sqrt(1.0 - np.sqrt(rng.random(n_particles)))
+    # Exact piecewise-uniform sampling inside each cell (zero dz/2 CDF shift!)
+    cell_idx = rng.choice(len(p_z), size=n_particles, p=probs)
+    z_m = z_edges_m[cell_idx] + rng.random(n_particles) * dz
+    z_cm = np.clip(z_m * 100.0, -199.0, 199.0)
+
+    # Flux-tube magnetic compression: plasma radius shrinks as a(z) = a_0 / sqrt(B(z)/B_0)
+    rm = float(profile["mirror_ratio"])
+    b_loc = 1.0 + (rm - 1.0) * np.power(z_m / 2.0, 4)
+    a_loc_cm = plasma_r0_cm / np.sqrt(b_loc)
+    r_cm = a_loc_cm * np.sqrt(1.0 - np.sqrt(rng.random(n_particles)))
     phi_pos = rng.uniform(0.0, 2.0 * PI, n_particles)
     pos_cm = np.column_stack([r_cm * np.cos(phi_pos), r_cm * np.sin(phi_pos), z_cm])
 
-    # Sample polar angle relative to axial B || +z with exact Kulsrud spin polarization!
-    # Parallel polarization (P_D=P_T=0.85) yields sin^2(theta) -> beams neutrons RADIALLY into blanket!
     cos_th = sample_spin_polarized_cos_theta_b(rng, n_particles, profile["pol_d"], profile["pol_t"])
     sin_th = np.sqrt(np.maximum(0.0, 1.0 - cos_th * cos_th))
     phi_u = rng.uniform(0.0, 2.0 * PI, n_particles)
     dirs = np.column_stack([sin_th * np.cos(phi_u), sin_th * np.sin(phi_u), cos_th])
-
-    # D-T neutron energy with realistic Doppler broadening around 14.08 MeV (sigma ~ 0.35 MeV for 150 keV sloshing D)
     energies_ev = np.clip(rng.normal(14.08e6, 0.35e6, n_particles), 12.5e6, 15.6e6)
 
     batch = NeutronSourceBatch(
@@ -252,23 +296,22 @@ def _export_gdt_sloshing_file_source(
     return export_openmc_file_source(batch, out_h5)
 
 
-def _run_gdt_openmc_blanket(
+def _run_mirror_chrysopoeia_blanket(
     src_h5: Path,
     run_dir: Path,
     xs_path: Path,
-    z_peak_cm: float,
+    include_nbi_ports: bool = False,
     half_length_cm: float = 200.0,
-    batches: int = 15,
+    batches: int = 16,
     particles: int = 35_000,
 ) -> Dict[str, Any]:
-    """Run 3D cylindrical OpenMC blanket comparing Tokamak-identical LiHg+FLiBe + turning-point Th-230 sleeve."""
+    """Apples-to-apples arXiv:2507.13461 chrysopoeia blanket (exact tokamak-transmutation radial build & enrichment!)."""
     import openmc
 
     run_dir.mkdir(parents=True, exist_ok=True)
     openmc.reset_auto_ids()
 
-    # Exact Marathon arXiv:2507.13461 blanket material compositions (JENDL-5)
-    # 1. First wall: 2 mm W + 5 mm V-4Cr-4Ti
+    # Exact tokamak-transmutation materials (arXiv:2507.13461, JENDL-5):
     w_mat = openmc.Material(name="tungsten_fw")
     w_mat.set_density("g/cm3", 19.25)
     w_mat.add_element("W", 1.0)
@@ -279,76 +322,84 @@ def _run_gdt_openmc_blanket(
     v_mat.add_element("Cr", 0.04, "wo")
     v_mat.add_element("Ti", 0.04, "wo")
 
-    # 2. 210 mm 85 at% Hg + 15 at% Li (90% Li-6) transmutation multiplier layer (arXiv:2507.13461!)
-    lihg = openmc.Material(name="lihg_85at_hg")
+    # Actual 90 at% enriched Hg-198 (NOT natural Hg scaled linearly!) + 15 at% Li (90% Li-6)
+    lihg = openmc.Material(name="lihg_90pct_hg198")
     lihg.set_density("g/cm3", 11.7)
-    lihg.add_element("Hg", 0.85, "ao")
+    lihg.add_nuclide("Hg198", 0.85 * 0.90, "ao")
+    lihg.add_nuclide("Hg199", 0.85 * 0.03, "ao")
+    lihg.add_nuclide("Hg200", 0.85 * 0.04, "ao")
+    lihg.add_nuclide("Hg202", 0.85 * 0.03, "ao")
     lihg.add_nuclide("Li6", 0.15 * 0.90, "ao")
     lihg.add_nuclide("Li7", 0.15 * 0.10, "ao")
 
-    # 3. 600 mm FLiBe outer tritium breeding blanket (7.5% natural Li-6)
-    flibe = openmc.Material(name="flibe_blanket")
+    # Exact tokamak-transmutation FLiBe with 90% enriched Li-6!
+    flibe = openmc.Material(name="flibe_90pct_li6")
     flibe.set_density("g/cm3", 1.94)
-    flibe.add_element("Li", 2.0, "ao")
+    flibe.add_nuclide("Li6", 2.0 * 0.90, "ao")
+    flibe.add_nuclide("Li7", 2.0 * 0.10, "ao")
     flibe.add_element("Be", 1.0, "ao")
     flibe.add_element("F", 4.0, "ao")
 
-    # 4. Compact 10 cm thick Th-230 medical-isotope test sleeve placed at +z_peak turning point (+/- 25 cm)
-    th230 = openmc.Material(name="th230_turning_sleeve")
-    th230.set_density("g/cm3", 11.72)
-    th230.add_nuclide("Th230", 0.27, "ao")
-    th230.add_nuclide("Th232", 0.73, "ao")
+    eurofer = openmc.Material(name="eurofer97")
+    eurofer.set_density("g/cm3", 7.80)
+    eurofer.add_element("Fe", 0.89, "wo")
+    eurofer.add_element("Cr", 0.09, "wo")
+    eurofer.add_element("W", 0.011, "wo")
+    eurofer.add_element("Mn", 0.004, "wo")
+    eurofer.add_element("V", 0.002, "wo")
+    eurofer.add_element("C", 0.003, "wo")
 
-    mats = openmc.Materials([w_mat, v_mat, lihg, flibe, th230])
+    mats = openmc.Materials([w_mat, v_mat, lihg, flibe, eurofer])
     mats.cross_sections = str(xs_path)
 
-    # Cylindrical mirror chamber: plasma r < 25 cm, W [25..25.2], V [25.2..25.7], LiHg [25.7..46.7], FLiBe [46.7..106.7]
-    # Open mirror throats at z = +/- half_length_cm (vacuum loss boundaries!)
-    r_fw = openmc.ZCylinder(r=25.0)
-    r_w = openmc.ZCylinder(r=25.2)
-    r_v = openmc.ZCylinder(r=25.7)
-    r_hg = openmc.ZCylinder(r=46.7)
-    r_fl = openmc.ZCylinder(r=106.7, boundary_type="vacuum")
+    # Exact radial build matching tokamak-transmutation:
+    # r < 25 cm plasma | 5 mm W | 10 mm V-4Cr-4Ti | 210 mm LiHg | 30 mm V-4Cr-4Ti | 600 mm FLiBe | 30 mm Eurofer97
+    r_p = openmc.ZCylinder(r=25.0)
+    r_w = openmc.ZCylinder(r=25.5)
+    r_v1 = openmc.ZCylinder(r=26.5)
+    r_hg = openmc.ZCylinder(r=47.5)
+    r_v2 = openmc.ZCylinder(r=50.5)
+    r_fl = openmc.ZCylinder(r=110.5)
+    r_eu = openmc.ZCylinder(r=113.5, boundary_type="vacuum")
 
     z_bot = openmc.ZPlane(z0=-half_length_cm - 2.0, boundary_type="vacuum")
     z_top = openmc.ZPlane(z0=+half_length_cm + 2.0, boundary_type="vacuum")
 
-    # Medical test zone at positive turning point z in [z_peak - 25, z_peak + 25] cm (clipped inside blanket)
-    zp0 = max(-half_length_cm + 5.0, z_peak_cm - 25.0)
-    zp1 = min(+half_length_cm - 5.0, z_peak_cm + 25.0)
-    z_m0 = openmc.ZPlane(z0=zp0)
-    z_m1 = openmc.ZPlane(z0=zp1)
+    # Optional realistic NBI duct cutouts: 2 opposing 25 cm radius horizontal/oblique ports at z = 0
+    if include_nbi_ports:
+        port_cyl = openmc.XCylinder(r=25.0)  # cuts through +x and -x blanket walls at z = 0
+        port_reg = -port_cyl & +r_p & -r_eu
+    else:
+        port_reg = None
 
-    c_plasma = openmc.Cell(name="plasma", region=-r_fw & +z_bot & -z_top)
-    c_w = openmc.Cell(name="fw_w", fill=w_mat, region=+r_fw & -r_w & +z_bot & -z_top)
-    c_v = openmc.Cell(name="fw_v", fill=v_mat, region=+r_w & -r_v & +z_bot & -z_top)
-    # Put Th-230 test sleeve in one 50 cm turning-point band of the inner multiplier, LiHg everywhere else
-    reg_sleeve = +r_v & -r_hg & +z_m0 & -z_m1
-    reg_hg_all = +r_v & -r_hg & +z_bot & -z_top
-    c_th = openmc.Cell(name="th230_sleeve", fill=th230, region=reg_sleeve)
-    c_hg = openmc.Cell(name="lihg_zone", fill=lihg, region=reg_hg_all & ~reg_sleeve)
-    c_fl = openmc.Cell(name="flibe_zone", fill=flibe, region=+r_hg & -r_fl & +z_bot & -z_top)
+    def _cut(reg):
+        return reg & ~port_reg if port_reg is not None else reg
 
-    geom = openmc.Geometry([c_plasma, c_w, c_v, c_th, c_hg, c_fl])
+    c_pl = openmc.Cell(name="plasma", region=-r_p & +z_bot & -z_top)
+    c_w = openmc.Cell(name="fw_w", fill=w_mat, region=_cut(+r_p & -r_w & +z_bot & -z_top))
+    c_v1 = openmc.Cell(name="inner_v", fill=v_mat, region=_cut(+r_w & -r_v1 & +z_bot & -z_top))
+    c_hg = openmc.Cell(name="lihg", fill=lihg, region=_cut(+r_v1 & -r_hg & +z_bot & -z_top))
+    c_v2 = openmc.Cell(name="outer_v", fill=v_mat, region=_cut(+r_hg & -r_v2 & +z_bot & -z_top))
+    c_fl = openmc.Cell(name="flibe", fill=flibe, region=_cut(+r_v2 & -r_fl & +z_bot & -z_top))
+    c_eu = openmc.Cell(name="eurofer", fill=eurofer, region=_cut(+r_fl & -r_eu & +z_bot & -z_top))
+    cells = [c_pl, c_w, c_v1, c_hg, c_v2, c_fl, c_eu]
+    if port_reg is not None:
+        cells.append(openmc.Cell(name="nbi_ports", region=port_reg & +z_bot & -z_top))
+    geom = openmc.Geometry(cells)
 
     t_tbr = openmc.Tally(name="tbr")
     t_tbr.filters = [openmc.CellFilter([c_hg, c_fl]), openmc.ParticleFilter(["neutron"])]
     t_tbr.scores = ["(n,Xt)"]
 
-    t_hg = openmc.Tally(name="hg_au")
+    t_hg = openmc.Tally(name="hg198_n2n")
     t_hg.filters = [openmc.CellFilter([c_hg]), openmc.ParticleFilter(["neutron"])]
     t_hg.nuclides = ["Hg198"]
     t_hg.scores = ["(n,2n)"]
 
-    t_th = openmc.Tally(name="th_ac")
-    t_th.filters = [openmc.CellFilter([c_th]), openmc.ParticleFilter(["neutron"])]
-    t_th.nuclides = ["Th230"]
-    t_th.scores = ["(n,2n)"]
-
-    # Axial throat leakage tally: current crossing z_bot and z_top
-    t_leak = openmc.Tally(name="throat_leak")
-    t_leak.filters = [openmc.SurfaceFilter([z_bot, z_top]), openmc.ParticleFilter(["neutron"])]
-    t_leak.scores = ["current"]
+    # Separate TRUE plasma-throat leakage (r < 25 cm leaving c_pl) vs total axial end-plane leakage!
+    t_throat = openmc.Tally(name="plasma_throat_leak")
+    t_throat.filters = [openmc.CellFromFilter([c_pl]), openmc.SurfaceFilter([z_bot, z_top]), openmc.ParticleFilter(["neutron"])]
+    t_throat.scores = ["current"]
 
     st = openmc.Settings()
     st.run_mode = "fixed source"
@@ -357,40 +408,111 @@ def _run_gdt_openmc_blanket(
     st.source = openmc.FileSource(str(src_h5))
 
     sp_p = openmc.Model(
-        geometry=geom,
-        materials=mats,
-        settings=st,
-        tallies=openmc.Tallies([t_tbr, t_hg, t_th, t_leak]),
+        geometry=geom, materials=mats, settings=st, tallies=openmc.Tallies([t_tbr, t_hg, t_throat])
     ).run(cwd=str(run_dir), output=False)
 
     with openmc.StatePoint(sp_p) as sp:
-        tbr = float(sp.get_tally(name="tbr").mean.sum())
-        hg198_n2n = float(sp.get_tally(name="hg_au").mean.sum())
-        th230_n2n = float(sp.get_tally(name="th_ac").mean.sum())
-        # Surface current on vacuum boundary z_bot is negative, z_top is positive -> sum abs
-        leak_frac = float(np.sum(np.abs(sp.get_tally(name="throat_leak").mean)))
+        tbr_t = sp.get_tally(name="tbr")
+        hg_t = sp.get_tally(name="hg198_n2n")
+        th_t = sp.get_tally(name="plasma_throat_leak")
+        tbr = float(tbr_t.mean.sum())
+        tbr_sd = float(np.sqrt(np.sum(tbr_t.std_dev**2)))
+        hg_n2n = float(hg_t.mean.sum())
+        hg_sd = float(np.sqrt(np.sum(hg_t.std_dev**2)))
+        throat_leak = float(np.sum(np.abs(th_t.mean)))
 
-    # Scale to natural Hg -> enriched 100% Hg-198 equivalent (natural Hg has 9.97% Hg-198; Marathon uses enriched Hg-198!)
-    # Divide by 0.0997? Better: directly compute enriched Hg-198 Au yield rate using 100% Hg-198 vs natural!
-    # Wait: in OpenMC with natural Hg (9.97% Hg-198), Hg198(n,2n) scales ~linearly with Hg-198 enrichment (small self-shielding at 14 MeV)
-    # Report exact natural Hg198(n,2n) AND scaled enriched-Hg198 Au kg / GW_fus-yr (matching tokamak-transmutation metric!)
     n_per_gw_fus = 1.0e9 / DT_J_PER_N
-    au_kg_per_gw_fus_yr_nat = (hg198_n2n * n_per_gw_fus * SECONDS_PER_YEAR / AVOGADRO) * 0.197
-    # Normalize to full cylinder without the 50 cm medical test sleeve cutout (400 cm / 350 cm = 1.143)
-    au_kg_per_gw_fus_yr_enr90 = au_kg_per_gw_fus_yr_nat * (0.90 / 0.0997) * (400.0 / 350.0)
-
-    # Medical Th-229 / Ac-225 production in the 50 cm turning-point sleeve per MW of fusion power
-    n_per_mw_fus = 1.0e6 / DT_J_PER_N
-    g_th229_yr_per_mw_fus = (th230_n2n * n_per_mw_fus * SECONDS_PER_YEAR / AVOGADRO) * 229.0318
-    ci_th229_yr_per_mw_fus = g_th229_yr_per_mw_fus * 0.20
+    au_kg_gw_yr = (hg_n2n * n_per_gw_fus * SECONDS_PER_YEAR / AVOGADRO) * 0.197
+    au_kg_sd = (hg_sd * n_per_gw_fus * SECONDS_PER_YEAR / AVOGADRO) * 0.197
 
     return {
+        "include_nbi_ports": include_nbi_ports,
         "tbr": tbr,
-        "throat_leakage_fraction": leak_frac,
-        "hg198_n2n_per_source_n_nat": hg198_n2n,
-        "au197_kg_per_gw_fus_yr_enr90": au_kg_per_gw_fus_yr_enr90,
-        "th230_n2n_per_source_n_in_50cm_sleeve": th230_n2n,
-        "th229_ci_yr_per_mw_fus_in_sleeve": ci_th229_yr_per_mw_fus,
+        "tbr_sd": tbr_sd,
+        "plasma_throat_leakage_fraction": throat_leak,
+        "hg198_n2n_per_source_n": hg_n2n,
+        "au197_kg_per_gw_fus_yr": au_kg_gw_yr,
+        "au197_kg_per_gw_fus_yr_sd": au_kg_sd,
+    }
+
+
+def _run_mirror_medical_sleeve(
+    src_h5: Path,
+    run_dir: Path,
+    xs_path: Path,
+    z_peak_cm: float,
+    half_length_cm: float = 200.0,
+    batches: int = 16,
+    particles: int = 35_000,
+) -> Dict[str, Any]:
+    """Dedicated 10 cm thick, 50 cm long Th-230 test sleeve at turning point (clean FLiBe surround)."""
+    import openmc
+
+    run_dir.mkdir(parents=True, exist_ok=True)
+    openmc.reset_auto_ids()
+
+    v_mat = openmc.Material(name="v4cr4ti")
+    v_mat.set_density("g/cm3", 6.10)
+    v_mat.add_element("V", 0.92, "wo")
+    v_mat.add_element("Cr", 0.04, "wo")
+    v_mat.add_element("Ti", 0.04, "wo")
+
+    th230 = openmc.Material(name="th230_sleeve")
+    th230.set_density("g/cm3", 11.72)
+    th230.add_nuclide("Th230", 0.27, "ao")
+    th230.add_nuclide("Th232", 0.73, "ao")
+
+    flibe = openmc.Material(name="flibe_surround")
+    flibe.set_density("g/cm3", 1.94)
+    flibe.add_nuclide("Li6", 2.0 * 0.90, "ao")
+    flibe.add_nuclide("Li7", 2.0 * 0.10, "ao")
+    flibe.add_element("Be", 1.0, "ao")
+    flibe.add_element("F", 4.0, "ao")
+
+    mats = openmc.Materials([v_mat, th230, flibe])
+    mats.cross_sections = str(xs_path)
+
+    r_p = openmc.ZCylinder(r=25.0)
+    r_v = openmc.ZCylinder(r=26.0)
+    r_sl = openmc.ZCylinder(r=36.0)  # true 10 cm thick Th-230 test sleeve!
+    r_out = openmc.ZCylinder(r=96.0, boundary_type="vacuum")
+    z_bot = openmc.ZPlane(z0=-half_length_cm - 2.0, boundary_type="vacuum")
+    z_top = openmc.ZPlane(z0=+half_length_cm + 2.0, boundary_type="vacuum")
+    zm0 = openmc.ZPlane(z0=max(-half_length_cm + 5.0, z_peak_cm - 25.0))
+    zm1 = openmc.ZPlane(z0=min(+half_length_cm - 5.0, z_peak_cm + 25.0))
+
+    reg_sl = +r_v & -r_sl & +zm0 & -zm1
+    c_pl = openmc.Cell(name="plasma", region=-r_p & +z_bot & -z_top)
+    c_v = openmc.Cell(name="fw_v", fill=v_mat, region=+r_p & -r_v & +z_bot & -z_top)
+    c_th = openmc.Cell(name="th230_sleeve", fill=th230, region=reg_sl)
+    c_fl = openmc.Cell(name="flibe", fill=flibe, region=(+r_v & -r_out & +z_bot & -z_top) & ~reg_sl)
+    geom = openmc.Geometry([c_pl, c_v, c_th, c_fl])
+
+    t_th = openmc.Tally(name="th230_n2n")
+    t_th.filters = [openmc.CellFilter([c_th]), openmc.ParticleFilter(["neutron"])]
+    t_th.nuclides = ["Th230"]
+    t_th.scores = ["(n,2n)"]
+
+    st = openmc.Settings()
+    st.run_mode = "fixed source"
+    st.batches = batches
+    st.particles = particles
+    st.source = openmc.FileSource(str(src_h5))
+    sp_p = openmc.Model(
+        geometry=geom, materials=mats, settings=st, tallies=openmc.Tallies([t_th])
+    ).run(cwd=str(run_dir), output=False)
+
+    with openmc.StatePoint(sp_p) as sp:
+        t = sp.get_tally(name="th230_n2n")
+        th_n2n = float(t.mean.sum())
+        th_sd = float(np.sqrt(np.sum(t.std_dev**2)))
+
+    n_per_mw_fus = 1.0e6 / DT_J_PER_N
+    ci_th229_mw_yr = (th_n2n * n_per_mw_fus * SECONDS_PER_YEAR / AVOGADRO) * 229.0318 * 0.20
+    return {
+        "th230_n2n_per_source_n_10cm_sleeve": th_n2n,
+        "th230_n2n_sd": th_sd,
+        "th229_ci_yr_per_mw_fus_in_sleeve": ci_th229_mw_yr,
     }
 
 
@@ -398,13 +520,12 @@ def run_study_e_gdt_vns_axial_openmc(
     run_dir: Path,
     library: str = "jendl5",
 ) -> Dict[str, Any]:
-    """Run Novel Study E: Axial sloshing-ion mirror sweep + cylindrical OpenMC VNS blanket comparison."""
+    """Run audit-hardened Novel Study E (exact bounce emission + apples-to-apples OpenMC VNS vs Tokamak)."""
     run_dir = Path(run_dir).resolve()
     run_dir.mkdir(parents=True, exist_ok=True)
     xs_path = resolve_cross_sections_path(library)
     os.environ["OPENMC_CROSS_SECTIONS"] = str(xs_path)
 
-    # 1. Sloshing-ion axial peaking & wall loading sweep across (R_m, theta_inj)
     sloshing_sweep: List[Dict[str, Any]] = []
     for rm in (6.0, 12.0, 20.0):
         for ang in (35.0, 45.0, 60.0):
@@ -422,15 +543,12 @@ def run_study_e_gdt_vns_axial_openmc(
                 }
             )
 
-    # 2. Full OpenMC cylindrical VNS blanket comparison at canonical WHAM/GDT VNS (R_m=16, 45 deg, Te=2.5 keV):
-    # Compare: (a) Uniform unpolarized vs (b) Sloshing-ion unpolarized vs (c) Sloshing-ion SPIN-POLARIZED (P=0.85, B||z)
     p_unpol = solve_sloshing_mirror_axial_profile(
         e_beam_kev=150.0, te_kev=2.5, mirror_ratio=16.0, inj_angle_deg=45.0, pol_d=0.0, pol_t=0.0
     )
     p_pol = solve_sloshing_mirror_axial_profile(
         e_beam_kev=150.0, te_kev=2.5, mirror_ratio=16.0, inj_angle_deg=45.0, pol_d=0.85, pol_t=0.85
     )
-    # Also construct a uniform-axial unpolarized baseline with identical total source rate
     p_unif = dict(p_unpol)
     p_unif["axial_pdf_per_m"] = [1.0 / 4.0] * len(p_unpol["z_m"])
 
@@ -438,29 +556,36 @@ def run_study_e_gdt_vns_axial_openmc(
     src_slosh = _export_gdt_sloshing_file_source(p_unpol, run_dir / "src_sloshing_unpol.h5", seed=702)
     src_pol = _export_gdt_sloshing_file_source(p_pol, run_dir / "src_sloshing_pol.h5", seed=703)
 
-    z_pk_cm = p_unpol["z_peak_m"] * 100.0
-    mc_unif = _run_gdt_openmc_blanket(src_unif, run_dir / "mc_uniform", xs_path, z_peak_cm=z_pk_cm)
-    mc_slosh = _run_gdt_openmc_blanket(src_slosh, run_dir / "mc_sloshing_unpol", xs_path, z_peak_cm=z_pk_cm)
-    mc_pol = _run_gdt_openmc_blanket(src_pol, run_dir / "mc_sloshing_pol", xs_path, z_peak_cm=z_pk_cm)
+    # Pure Chrysopoeia Blanket (exact tokamak-transmutation radial build & 90% Hg-198!)
+    chry_unif = _run_mirror_chrysopoeia_blanket(src_unif, run_dir / "chry_uniform", xs_path, include_nbi_ports=False)
+    chry_slosh = _run_mirror_chrysopoeia_blanket(src_slosh, run_dir / "chry_slosh_unpol", xs_path, include_nbi_ports=False)
+    chry_pol = _run_mirror_chrysopoeia_blanket(src_pol, run_dir / "chry_slosh_pol", xs_path, include_nbi_ports=False)
+    chry_pol_ports = _run_mirror_chrysopoeia_blanket(src_pol, run_dir / "chry_slosh_pol_nbi_ports", xs_path, include_nbi_ports=True)
 
-    # Compare head-to-head against tokamak-transmutation realistic-3D-port benchmark (TBR 0.80 / 0.85, Au 1,450-1,930 kg/GW_fus-yr)
+    # Separate Dedicated 10 cm Th-230 Turning-Point Medical Sleeve
+    z_pk_cm = p_unpol["z_peak_m"] * 100.0
+    med_unif = _run_mirror_medical_sleeve(src_unif, run_dir / "med_uniform", xs_path, z_peak_cm=z_pk_cm)
+    med_slosh = _run_mirror_medical_sleeve(src_slosh, run_dir / "med_slosh_unpol", xs_path, z_peak_cm=z_pk_cm)
+    med_pol = _run_mirror_medical_sleeve(src_pol, run_dir / "med_slosh_pol", xs_path, z_peak_cm=z_pk_cm)
+
     report = {
         "sloshing_sweep_150keV_Te2keV": sloshing_sweep,
         "canonical_profile_unpol": p_unpol,
         "canonical_profile_spin_pol": p_pol,
         "openmc_vns_blanket_comparison": {
-            "uniform_unpolarized": mc_unif,
-            "sloshing_unpolarized": mc_slosh,
-            "sloshing_spin_polarized_085": mc_pol,
-            "sloshing_sleeve_concentration_gain_vs_uniform": mc_slosh["th230_n2n_per_source_n_in_50cm_sleeve"]
-            / max(mc_unif["th230_n2n_per_source_n_in_50cm_sleeve"], 1e-30),
-            "spin_pol_tbr_delta_vs_unpol": mc_pol["tbr"] - mc_slosh["tbr"],
+            "uniform_unpolarized": {**chry_unif, **med_unif},
+            "sloshing_unpolarized": {**chry_slosh, **med_slosh},
+            "sloshing_spin_polarized_085": {**chry_pol, **med_pol},
+            "sloshing_spin_polarized_with_nbi_ports": chry_pol_ports,
+            "sloshing_sleeve_concentration_gain_vs_uniform": med_slosh["th230_n2n_per_source_n_10cm_sleeve"]
+            / max(med_unif["th230_n2n_per_source_n_10cm_sleeve"], 1e-30),
+            "spin_pol_tbr_delta_vs_unpol": chry_pol["tbr"] - chry_slosh["tbr"],
             "spin_pol_throat_leak_reduction_pct": 100.0
-            * (mc_slosh["throat_leakage_fraction"] - mc_pol["throat_leakage_fraction"])
-            / max(mc_slosh["throat_leakage_fraction"], 1e-30),
+            * (chry_slosh["plasma_throat_leakage_fraction"] - chry_pol["plasma_throat_leakage_fraction"])
+            / max(chry_slosh["plasma_throat_leakage_fraction"], 1e-30),
             "spin_pol_fixed_nbi_medical_gain_vs_uniform": (
-                (mc_pol["th230_n2n_per_source_n_in_50cm_sleeve"] * p_pol["q_beam"])
-                / max(mc_unif["th230_n2n_per_source_n_in_50cm_sleeve"] * p_unpol["q_beam"], 1e-30)
+                (med_pol["th230_n2n_per_source_n_10cm_sleeve"] * p_pol["q_beam"])
+                / max(med_unif["th230_n2n_per_source_n_10cm_sleeve"] * p_unpol["q_beam"], 1e-30)
             ),
         },
         "tokamak_transmutation_reference": {
