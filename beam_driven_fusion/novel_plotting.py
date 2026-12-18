@@ -393,3 +393,164 @@ def plot_master_throughput_levers(
     fig.savefig(out_path, dpi=180, facecolor=BG)
     plt.close(fig)
     return out_path
+
+
+def plot_novel_f_lit_envelope(sf: Dict[str, Any], out_path: Path) -> Path:
+    """Novel Study F (Fig 1): ZBL-BCA blind validation, LiT vs ScT2/TiT stopping law, and coupled failure envelope."""
+    fig, axes = _new_fig(
+        1, 3, (16.4, 5.1),
+        "Novel Study F (Part 1) — ZBL-BCA Blind Validation & In-Situ Regenerated Solid LiT Failure Envelope",
+    )
+    bca = sf["bca_blind_validation"]
+    env = sf["lit_coupled_failure_envelope"]
+
+    # Panel 1: Thick-target ZBL-BCA yield/mA & yield/kW across 100-400 keV
+    ax = axes[0]
+    sw = bca["energy_sweep_100_to_400kev"]
+    es = [r["energy_kev"] for r in sw]
+    y_lit = [r["LiT"]["yield_n_s_per_ma"] * 1e-11 for r in sw]
+    y_sct = [r["ScT_2"]["yield_n_s_per_ma"] * 1e-11 for r in sw]
+    y_tit = [r["TiT_1.5"]["yield_n_s_per_ma"] * 1e-11 for r in sw]
+    ax.plot(es, y_lit, color=CYAN, lw=2.5, marker="o", label="LiT (Z=3, 1.79× TiT / 1.46× ScT₂)")
+    ax.plot(es, y_sct, color=GREEN, lw=2.2, marker="^", label="ScT₂ (Z=21, 2 T/Sc)")
+    ax.plot(es, y_tit, color=MUTED, lw=2.0, ls="--", marker="s", label="TiT₁.₅ (IPR & RTNS-II ref)")
+    # Plot blind experimental anchor points (IPR 250 keV, RTNS-II 400 keV scaled to n/s/mA)
+    ax.scatter([250.0], [1.14e12 / 8.0 * 1e-11], color=AMBER, s=65, zorder=6, marker="*", label="IPR 2 kW Exp (+0.4% err)")
+    ax.scatter([400.0], [4.0e13 / 150.0 * 1e-11], color=CORAL, s=65, zorder=6, marker="D", label="RTNS-II 60 kW Exp (TiT₁.₈)")
+    ax.set_xlabel("Incident D⁺ Beam Energy [keV]")
+    ax.set_ylabel("Thick-Target D–T Yield [10¹¹ n/s per mA]")
+    ax.set_title("ZBL-BCA Thick-Target Yield & Blind Anchors")
+    ax.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=7.3, loc="upper left")
+
+    # Panel 2: Coupled LiT temperature & HV vacuum poisoning vs beam power (Mo-TZM, 8 um)
+    ax = axes[1]
+    lsw = env["material_power_sweeps_250kev"]["LiT"]
+    p_kw = [r["beam_power_kw"] for r in lsw]
+    t_pk = [r["t_peak_c"] for r in lsw]
+    t_bk = [r["t_surf_bulk_c"] for r in lsw]
+    p_col = [max(r["p_col_t2_pa"], 1e-9) for r in lsw]
+    ax.plot(p_kw, t_pk, color=CORAL, lw=2.4, marker="o", label="Peak Flash T_surf [°C]")
+    ax.plot(p_kw, t_bk, color=AMBER, lw=2.0, ls="--", marker="s", label="Bulk Orbit T_surf [°C]")
+    ax.axhline(688.0, color=MUTED, lw=1.1, ls=":", label="LiT Melt (688 °C)")
+    ax.set_xlabel("250 keV D⁺ Beam Power on LiT/Mo-TZM [kW]")
+    ax.set_ylabel("LiT Surface Temperature [°C]", color=CORAL)
+    ax2 = ax.twinx()
+    ax2.semilogy(p_kw, p_col, color=VIOLET, lw=2.2, ls="-.", marker="^", label="Column T₂ Pressure P_col [Pa]")
+    ax2.axhline(1.0e-3, color=GREEN, lw=1.3, ls="--", label="HV Flashover Cliff (10⁻³ Pa)")
+    ax2.set_ylabel("Accelerator Column T₂ Pressure [Pa]", color=VIOLET)
+    ax2.tick_params(colors=VIOLET, labelsize=8)
+    ax.set_title("LiT Thermal vs. Veleckis Vacuum Cliff")
+    l1, lb1 = ax.get_legend_handles_labels()
+    l2, lb2 = ax2.get_legend_handles_labels()
+    ax.legend(l1 + l2, lb1 + lb2, facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=7.0, loc="upper left")
+
+    # Panel 3: Continuous duty-averaged yield vs power (LiT regen vs ScT2/TiT remote swap)
+    ax = axes[2]
+    for mk, col, lbl, mk_sh in (
+        ("LiT", CYAN, "LiT / Mo-TZM (15m in-situ regen)", "o"),
+        ("ScT_2", GREEN, "ScT₂ / Cu (2h remote swap)", "^"),
+        ("TiT_1.5", MUTED, "TiT₁.₅ / Cu (2h remote swap)", "s"),
+    ):
+        rows = env["material_power_sweeps_250kev"][mk]
+        ps = [r["beam_power_kw"] for r in rows]
+        ys = [r["continuous_avg_yield_n_s"] * 1e-13 for r in rows]
+        feas = [r["feasible_with_creep_compliant_film"] for r in rows]
+        ax.plot(ps, ys, color=col, lw=1.6, ls=":", alpha=0.5)
+        fps = [p for p, ok in zip(ps, feas) if ok]
+        fys = [y for y, ok in zip(ys, feas) if ok]
+        if fps:
+            ax.plot(fps, fys, color=col, lw=2.6, marker=mk_sh, label=lbl)
+    ax.set_xlabel("250 keV D⁺ Beam Power [kW]")
+    ax.set_ylabel("Continuous Duty-Avg Yield [10¹³ n/s]")
+    ax.set_title("Feasible Continuous Yield (Solid = Within Limits)")
+    ax.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=7.5, loc="upper left")
+
+    fig.tight_layout(rect=[0, 0, 1, 0.93])
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=180, facecolor=BG)
+    plt.close(fig)
+    return out_path
+
+
+def plot_novel_f_radiopharma_sobol(sf: Dict[str, Any], out_path: Path) -> Path:
+    """Novel Study F (Fig 2): OpenMC Ac-227 coolant trap, cyclotron COGS reality check, and Sobol sensitivity."""
+    fig, axes = _new_fig(
+        1, 3, (16.4, 5.1),
+        "Novel Study F (Part 2) — OpenMC ²²⁷Ac Purity Trap, Cyclotron COGS & Benchtop Experiment Sensitivity",
+    )
+    omc = sf["openmc_radiopharma_purity_and_uq"]
+    ec = sf["economics_and_sobol"]
+
+    # Panel 1: Ac-227/Ac-225 clinical purity ratio [%] vs Ac-225 annual output [Ci/yr] across 5 coolants
+    ax = axes[0]
+    rows = omc["ra226_coolant_purity_shootout_jendl5"]
+    lbls = ["H₂O\n(Bare)", "D₂O", "H₂O +\n1mm Cd", "Liquid\nNaK-78", "5 MPa\nHe Gas"]
+    x = np.arange(len(rows))
+    ac227 = [r["ac227_to_ac225_activity_ratio_pct"] for r in rows]
+    ac225 = [r["ac225_annual_ci"] for r in rows]
+    cols = [CORAL if v >= 0.10 else GREEN for v in ac227]
+    bars = ax.bar(x, ac227, color=cols, width=0.56)
+    ax.set_yscale("log")
+    ax.axhline(0.10, color=AMBER, ls="--", lw=1.4, label="Clinical ²²⁷Ac Limit (0.10%)")
+    for b, v, ci in zip(bars, ac227, ac225):
+        ax.text(b.get_x() + b.get_width() / 2, v * 1.18, f"{v:.3f}%\n({ci:.1f} Ci)", ha="center", va="bottom", color=FG, fontsize=7.3)
+    ax.set_xticks(x)
+    ax.set_xticklabels(lbls, fontsize=8.0)
+    ax.set_ylim(min(ac227) * 0.4, max(ac227) * 5.0)
+    ax.set_ylabel("²²⁷Ac / ²²⁵Ac Activity Ratio [%] (log)")
+    ax.set_title("OpenMC ²²⁷Ac Coolant-Thermalization Trap")
+    ax.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=7.5, loc="upper right")
+
+    # Panel 2: Head-to-head COGS [$/mCi] vs 18-20 MeV Cyclotron & 40 MeV e-Linac
+    ax = axes[1]
+    facs = [f for f in ec["cyclotron_vs_lit_economics"] if "POISONED" not in f["architecture"] and "FAILS PURITY" not in f["architecture"]]
+    short_f = [
+        "50 kW LiT\n(NaK-78)",
+        "50 kW LiT\n(5 MPa He)",
+        "200 kW LiT\n(4× Head)",
+        "18-20 MeV\nCyclotron",
+        "40 MeV\ne-Linac",
+    ][: len(facs)]
+    cogs = [f["cogs_usd_per_mci"] for f in facs]
+    fcols = [CYAN, CYAN, GREEN, AMBER, MUTED][: len(facs)]
+    xf = np.arange(len(facs))
+    bars2 = ax.bar(xf, cogs, color=fcols, width=0.56)
+    ax.axhspan(650.0, 1000.0, color=AMBER, alpha=0.14, label="Published Cyclotron COGS ($650–$1k)")
+    for b, f in zip(bars2, facs):
+        v = f["cogs_usd_per_mci"]
+        ax.text(b.get_x() + b.get_width() / 2, v + max(cogs) * 0.02, f"${v:,.0f}\n({f['ac225_ci_per_yr']:.1f} Ci)", ha="center", va="bottom", color=FG, fontsize=7.3)
+    ax.set_xticks(xf)
+    ax.set_xticklabels(short_f, fontsize=7.8)
+    ax.set_ylim(0, max(cogs) * 1.24)
+    ax.set_ylabel("Levelized COGS [$/mCi ²²⁵Ac]")
+    ax.set_title("Unit Economics vs. Boring Incumbents")
+    ax.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=7.3, loc="upper right")
+
+    # Panel 3: Saltelli-Sobol Global Sensitivity Ranking (S1 & ST on max sustained LiT yield)
+    ax = axes[2]
+    srows = list(reversed(ec["sobol_global_sensitivity"]["indices_ranked_by_ST_yield"]))
+    ys = np.arange(len(srows))
+    st_v = [r["ST_yield"] for r in srows]
+    s1_v = [r["S1_yield"] for r in srows]
+    short_p = {
+        "k_lit_300k": "LiT Thermal k(300K)",
+        "h_contact": "LiT/Mo Contact h_c",
+        "free_li_frac": "Free-Li Surface f_Li",
+        "dissoc_scale": "Veleckis T₂ Pressure",
+        "rad_g_scale": "Radiolysis G-Value",
+        "regen_min": "Regen Downtime",
+        "n2n_xs_scale": "²²⁶Ra(n,2n) XS UQ",
+    }
+    ax.barh(ys + 0.16, st_v, height=0.30, color=CYAN, label="Total-Effect Sobol S_T")
+    ax.barh(ys - 0.16, s1_v, height=0.30, color=VIOLET, label="First-Order Sobol S_1")
+    ax.set_yticks(ys)
+    ax.set_yticklabels([short_p.get(r["param"], r["param"]) for r in srows], fontsize=8.0)
+    ax.set_xlabel("Sobol Sensitivity Index (Variance Fraction)")
+    ax.set_title("Global Sensitivity → Top Benchtop Experiments")
+    ax.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=7.5, loc="lower right")
+
+    fig.tight_layout(rect=[0, 0, 1, 0.93])
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=180, facecolor=BG)
+    plt.close(fig)
+    return out_path

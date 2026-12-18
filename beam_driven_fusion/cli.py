@@ -27,6 +27,7 @@ def main() -> None:
             "study-c",
             "study-d",
             "study-e",
+            "study-f",
         ],
         help="Physics track or novel study to execute (run inside the matching OrbStack container).",
     )
@@ -106,6 +107,11 @@ def main() -> None:
 
         res = run_study_e_gdt_vns_axial_openmc(out_dir)
         print(json.dumps(res["openmc_vns_blanket_comparison"], indent=2))
+    elif args.track == "study-f":
+        from .novel_f_lit_frontier import run_study_f_lit_frontier
+
+        res = run_study_f_lit_frontier(out_dir)
+        print(json.dumps(res["lit_coupled_failure_envelope"]["max_feasible_cw_summary"], indent=2))
 
 
 if __name__ == "__main__":

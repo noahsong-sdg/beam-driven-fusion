@@ -107,9 +107,9 @@ Full machine-readable outputs live in [docs/sota_benchmark_report.json](docs/sot
 
 ---
 
-## High-Throughput Lever Studies (Novel Studies A–E)
+## High-Throughput Lever Studies (Novel Studies A–F)
 
-Five follow-on coupled studies press directly on the levers governing **throughput, purity, pumping, duty factor, and breeding** — full JSON in [docs/novel_studies_report.json](docs/novel_studies_report.json):
+Six follow-on coupled studies press directly on the levers governing **throughput, purity, pumping, duty factor, breeding, and Marathon-class in-situ regenerated solid `LiT` radiopharma targets** — full JSON in [docs/novel_studies_report.json](docs/novel_studies_report.json):
 
 ![Master High-Throughput Lever Ranking](docs/figures/novel_synthesis_throughput_levers.png)
 
@@ -138,6 +138,22 @@ Five follow-on coupled studies press directly on the levers governing **throughp
    - On the **exact `tokamak-transmutation` radial build** (`5 mm W + 10 mm V + 210 mm 85% Hg [90% Hg-198] / 15% Li [90% Li-6] + 30 mm outer V + 600 mm FLiBe + 30 mm Eurofer97`, zero embedded thorium), sloshing `45°` NBI ($R_m = 16$) + spin polarization ($P = 0.85$) cuts plasma-throat leakage **`27.0%`** (`5.61% → 4.10%`), delivering **`TBR = 1.2037 ± 0.0013` portless (`1,962 ± 3 kg Au/GW_fus·yr`)** and **`TBR = 1.1853 ± 0.0013` with opposing `r = 25 cm` NBI ports (`1,868 ± 3 kg Au/GW_fus·yr`)** — beating the 3D-ported tokamak (`TBR = 0.799–0.849`, `1,453 kg/GW_fus·yr`).
    - In a **separate dedicated `10 cm` $^{230}\text{Th}$ turning-point sleeve**, sloshing concentrates reactions **`1.47×`** per source neutron (`2.06×` at fixed NBI power with spin polarization).
 
+6. **Study F — Frontier Validation of In-Situ Regenerated Solid `LiT` vs. `ScT₂`/`TiT`, OpenMC $^{227}\text{Ac}$ Purity Trap & Cyclotron Economics (`C++17 ZBL-BCA` + `OpenMC 0.16` + `Saltelli–Sobol`):**
+   ![Novel Study F Part 1](docs/figures/novel_f_lit_envelope_and_bca.png)
+   ![Novel Study F Part 2](docs/figures/novel_f_radiopharma_purity_and_sobol.png)
+   - **Blind Multi-Power Experimental Validation (30× power span, zero retuning):** Compiled C++17 ZBL Binary-Collision Approximation engine (`bca_zbl_kernel.cpp`, exact 8-point Gauss–Legendre CM scattering verified to **`2.18×10⁻¹³ rad`** against analytical Rutherford) reproduces **IPR (`2 kW`, `250 keV, 8 mA`)** within **`+0.43%`** (`1.145×10¹²` vs. `1.14×10¹² n/s`) AND **LLNL RTNS-II (`60 kW`, `400 keV, 150 mA` rotating `50 cm` `TiT₁.₈`)** within **`-5.4%`** (`3.79×10¹³` vs. `4.0×10¹³ n/s`; `109 h` half-life @ `η_repl = 0.25` vs. published `75–200 h`).
+   - **Bragg-Peak Shell-Binding Law (`LiT` vs. `ScT₂` vs. `TiT₁.₅`):** Across `100–400 keV`, `LiT` beats `TiT₁.₅` by **`1.73–1.81×`** and `ScT₂` by only **`1.43–1.47×`** (peaking at **`200 keV`: `1.27×10¹² n/s/kW`**) — far below naive $Z$-ratio estimates (`~3–4×`) because Ti/Sc inner-shell electrons are tightly bound near the Bragg peak. `LiT`'s commercial edge therefore rests on **in-situ regeneration + 2.2× deeper stopping range (`3.29 µm`)**, not a `3–4×` stopping miracle.
+   - **Coupled `LiT` Failure Envelope (Veleckis 1979 + Thermomechanics + Regeneration):**
+     - A naive `15 cm, 1,500 rpm, 1 cm spot` `LiT` disc fails at **`9.35 kW`** (`6.18×10¹² n/s`) when flash heating (`414 °C`) triggers the Veleckis `Li–LiT` $\text{T}_2$ dissociation (`10⁻³ Pa` at `294 °C`) & free-Li HV flashover cliff.
+     - Upgrading to an **RTNS-II-class `50 cm, 4,500 rpm, 2.5 cm` grazing-cone drum (`1,500 cm²` swept, `1.5 mm` `Mo-TZM` microchannels)** unlocks **`91.4 kW` continuous** (**`7.51×10¹³ n/s`**, `94.1%` duty, `3.95 h` cycle, **only `0.32 g` on-target tritium** — `90,000×` less than Study C's gas jet — feeding `1.3–3.1 g/day` `D/T` off-gas to a plasma centrifuge). However, elastic flash stress (`286 MPa` @ `50 kW` vs. `~20 MPa` tensile strength) proves continuous monolithic `LiT` films will micro-crack and require stress-compliant columnar/textured morphology.
+     - **Li-Compatible Substrate R2S (`100 h @ 50 kW`, 30 cm):** `Cu` and `SS316L` are chemically disqualified by molten Li; between the two high-$k$ compatible refractory substrates, **Pure `W`** (`3.18 mSv/h` @ 1 h, `1.15` @ 24 h, `0.07` @ 30 d) cuts remote-cassette gamma dose **21–39×** vs. **`Mo-TZM`** (`67.5 mSv/h` @ 1 h, `44.6` @ 24 h from $^{99}\text{Mo}/^{96}\text{Nb}$).
+   - **OpenMC (JENDL-5.0) $^{227}\text{Ac}$ Coolant-Thermalization Purity Trap & Multi-Library UQ:**
+     - Standard **`H₂O` cooling** behind a close-coupled `100 g` $^{226}\text{Ra}$ target yields **`1.029%` $^{227}\text{Ac}/^{225}\text{Ac}$** (`10×` over the `0.10%` clinical limit — unsellable!). Even **`D₂O` (`0.640%`)** and **`H₂O + 1 mm Cd` (`0.642%`)** fail due to epithermal $^{226}\text{Ra}(n,\gamma)$ resonances. Eliminating hydrogenous coolant with **liquid `NaK-78` (`0.0257%`)** or **`5 MPa He` (`0.0223%`)** cuts $^{227}\text{Ac}$ by **`40–46×`**, passing clinical purity cleanly.
+     - Multi-library UQ (`JENDL-5.0` vs. `ENDF/B-VIII.0`) agrees within `0.4%` on $^{226}\text{Ra}(n,2n)$ and $^{230}\text{Th}(n,2n)$ but reveals a **`-13.9%` spread on $^{232}\text{Th}(n,2n)$** ($^{212}\text{Pb}$ generator route).
+   - **Commercial Reality Check vs. Boring Incumbents & Benchtop Experiment Prescription (`9,216`-eval Saltelli–Sobol):**
+     - A single `50 kW` `LiT` head (`6.0 Ci/yr`, **`$1,024/mCi`**) sits slightly above an `18–20 MeV` proton cyclotron (`8.5 Ci/yr`, **`$807/mCi`**, `0 g` T₂); scaling to a **`200 kW` (`4×` head) `NaK`-cooled `LiT` plant** hits **`23.9 Ci/yr` at `$498/mCi`** (`-38%` vs. cyclotron, zero 14-day $^{226}\text{Ac}$ decay wait, `20 g` site tritium).
+     - Sobol sensitivity proves **`LiT` thermal conductivity $k(T, \text{dpa})$ (`S_T = 0.70`)** dominates sustained neutron yield (`~70%` of variance), followed by **regeneration downtime (`S_T = 0.14`)** and **`LiT`/Mo contact conductance (`S_T = 0.11`)** — pinpointing the exact top-2 non-tritium benchtop experiments (`LiH/LiD` on `Mo-TZM` laser-flash $k$/$h_c$ and thermal-shock cycling) to run before hardware lock.
+
 ---
 
 ## Architecture & Quick Start (OrbStack ARM64)
@@ -156,7 +172,9 @@ beam_driven_fusion/
 ├── hybrid_bunker.py    # Track 5B: SHINE subcritical LEU Mo-99 tank + weight-windowed ICRP-116 bunker
 ├── plasma_bridge.py    # Underlying 2D (v, mu) Chang-Cooper Rosenbluth-Fokker-Planck engine (DFT 1971 verified)
 ├── flux_frontier.py    # Track 6: Maximum 14-MeV Neutron Flux Frontier + OpenMC JENDL-5 Spectrum Shootout
-├── novel_*.py          # Novel Studies A-E & high-throughput lever synthesis
+├── bca_zbl_kernel.cpp  # Compiled C++17 ZBL Binary-Collision Approximation (BCA) + full recoil cascades
+├── bca_zbl.py          # Python wrapper + blind IPR (2 kW) & LLNL RTNS-II (60 kW) validation benchmarks
+├── novel_*.py          # Novel Studies A-F & high-throughput lever synthesis
 ├── plotting.py         # Publication figures for all 6 tracks
 └── cli.py              # Unified CLI across all tracks
 ```
