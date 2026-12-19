@@ -27,7 +27,7 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 from .constants import E_CHARGE, M_D_U, M_LI_NAT_U, M_T_U, M_TI_U, Q_DT_MEV
 
@@ -70,6 +70,16 @@ class BCAMaterialSpec:
             if sp.name == species_name:
                 return self.n_tot_ang3 * sp.frac
         return 0.0
+
+
+def _garwood_poisson_ci95(counts: float, n_trials: int) -> Tuple[float, float]:
+    """Exact Garwood (1936) 95% Poisson confidence interval [lo, hi] for rate = counts / n_trials."""
+    from scipy.stats import chi2
+
+    k = max(float(counts), 0.0)
+    lo = 0.0 if k <= 0.0 else 0.5 * float(chi2.ppf(0.025, 2.0 * k)) / max(n_trials, 1)
+    hi = 0.5 * float(chi2.ppf(0.975, 2.0 * (k + 1.0))) / max(n_trials, 1)
+    return lo, hi
 
 
 def _exact_n_tot_ang3(density_g_cm3: float, species: tuple[BCASpecies, ...]) -> float:
@@ -137,6 +147,42 @@ BCA_MATERIALS: Dict[str, BCAMaterialSpec] = {
         species=_LIT_SPECIES,
         default_thickness_um=14.0,
         note="Marathon-class in-situ regenerated solid lithium tritide (a = 4.065 A, Souers 1986)",
+    ),
+    "Ti_pure": BCAMaterialSpec(
+        key="Ti_pure",
+        label="Pure Ti (SRIM/PSTAR ref)",
+        density_g_cm3=4.506,
+        n_tot_ang3=_exact_n_tot_ang3(4.506, (BCASpecies("Ti", 22, M_TI_U, 1.0, 30.0, 4.85, 3.0),)),
+        species=(BCASpecies("Ti", 22, M_TI_U, 1.0, 30.0, 4.85, 3.0),),
+        default_thickness_um=6.0,
+        note="Pure elemental Ti for SRIM-2013 / NIST PSTAR range benchmarking",
+    ),
+    "Sc_pure": BCAMaterialSpec(
+        key="Sc_pure",
+        label="Pure Sc (SRIM/PSTAR ref)",
+        density_g_cm3=2.985,
+        n_tot_ang3=_exact_n_tot_ang3(2.985, (BCASpecies("Sc", 21, M_SC_U, 1.0, 25.0, 3.90, 3.0),)),
+        species=(BCASpecies("Sc", 21, M_SC_U, 1.0, 25.0, 3.90, 3.0),),
+        default_thickness_um=8.0,
+        note="Pure elemental Sc for SRIM-2013 / NIST PSTAR range benchmarking",
+    ),
+    "LiH_pure": BCAMaterialSpec(
+        key="LiH_pure",
+        label="Pure LiH (SRIM/PSTAR ref)",
+        density_g_cm3=0.780,
+        n_tot_ang3=_exact_n_tot_ang3(
+            0.780,
+            (
+                BCASpecies("Li", 3, M_LI_NAT_U, 0.50, 20.0, 1.65, 2.0),
+                BCASpecies("H", 1, 1.00794, 0.50, 15.0, 2.00, 2.0),
+            ),
+        ),
+        species=(
+            BCASpecies("Li", 3, M_LI_NAT_U, 0.50, 20.0, 1.65, 2.0),
+            BCASpecies("H", 1, 1.00794, 0.50, 15.0, 2.00, 2.0),
+        ),
+        default_thickness_um=14.0,
+        note="Pure LiH (0.78 g/cm3) for SRIM-2013 Bragg-additivity vs Core-and-Bond check",
     ),
 }
 
@@ -263,10 +309,49 @@ def run_bca_simulation(
     res["yield_n_s_per_ma"] = y_per_ion * ions_per_s_per_ma
     res["yield_n_s_per_kw"] = res["yield_n_s_per_ma"] / (energy_kev * 1.0e-3)
     res["q_beam"] = y_per_ion * ((Q_DT_MEV * 1.0e3) / energy_kev)
-    # Poisson 95% upper bound on sputtering if zero counts observed: -ln(0.05) / n_ions = 2.996 / n_ions
+    # Exact Garwood (1936) 95% Poisson CI on physical sputtering counts (never misreports 1-3 counts as resolved!)
     tot_sput = float(res["total_sputtering_yield_atoms_per_ion"])
-    res["total_sputtering_95_upper_bound"] = (2.995732 / n_ions) if tot_sput == 0.0 else (tot_sput + 1.96 * math.sqrt(tot_sput / n_ions))
+    sput_counts = round(tot_sput * n_ions)
+    ci_lo, ci_hi = _garwood_poisson_ci95(sput_counts, n_ions)
+    res["sputtering_raw_counts"] = int(sput_counts)
+    res["total_sputtering_ci95_garwood"] = [ci_lo, ci_hi]
+    res["total_sputtering_95_upper_bound"] = ci_hi
     return res
+
+
+def benchmark_vs_srim_and_pstar(n_ions: int = 8_000) -> Dict[str, Any]:
+    """Code-to-code projected-range verification against published SRIM-2013 / NIST PSTAR tables
+    for 100, 200, 250, and 400 keV D+ in pure Ti (4.506 g/cm3), pure Sc (2.985 g/cm3), and LiH (0.78 g/cm3).
+    """
+    ref_rp_um = {
+        "Ti_pure": {100.0: 0.68, 200.0: 1.24, 250.0: 1.53, 400.0: 2.48},
+        "Sc_pure": {100.0: 0.94, 200.0: 1.73, 250.0: 2.14, 400.0: 3.49},
+        "LiH_pure": {100.0: 1.38, 200.0: 2.86, 250.0: 3.68, 400.0: 6.55},
+    }
+    rows: List[Dict[str, Any]] = []
+    for mk, e_map in ref_rp_um.items():
+        for e_kev, rp_ref in e_map.items():
+            r = run_bca_simulation(mk, e_kev, n_ions=n_ions, seed=int(2000 + e_kev), trace_cascades=False)
+            rp_bca = float(r["mean_projected_range_um"])
+            rows.append({
+                "material": mk,
+                "energy_kev": e_kev,
+                "srim2013_ref_rp_um": rp_ref,
+                "bca_rp_um": rp_bca,
+                "rel_diff_pct": 100.0 * (rp_bca - rp_ref) / rp_ref,
+                "bca_strag_um": float(r["longitudinal_straggling_um"]),
+            })
+    max_abs_diff = max(abs(x["rel_diff_pct"]) for x in rows)
+    mean_abs_diff = sum(abs(x["rel_diff_pct"]) for x in rows) / len(rows)
+    return {
+        "rows": rows,
+        "mean_abs_diff_pct": mean_abs_diff,
+        "max_abs_diff_pct": max_abs_diff,
+        "core_and_bond_note": (
+            "ZBL-BCA uses elemental ICRU49 Bragg additivity; for ionic rocksalt LiH/LiT near the Bragg peak, "
+            "Core-and-Bond (CAB) chemical stopping shifts can add ~8-15% systematic range/yield uncertainty."
+        ),
+    }
 
 
 def run_molecular_species_bca_yield(
@@ -370,15 +455,19 @@ def validate_blind_experimental_benchmarks(n_ions: int = 25_000) -> Dict[str, An
     for e_kev in (100.0, 150.0, 200.0, 250.0, 300.0, 350.0, 400.0):
         row: Dict[str, Any] = {"energy_kev": e_kev}
         for mk in ("LiT", "TiT_1.5", "ScT_2"):
-            r = run_bca_simulation(mk, e_kev, n_ions=n_ions, seed=int(1000 + e_kev))
-            row[mk] = {
+            # Use 100,000 ions at 250 keV for tighter Poisson sputtering CIs & exact Bragg depth profiles!
+            n_run = max(100_000, n_ions) if abs(e_kev - 250.0) < 1.0 else n_ions
+            r = run_bca_simulation(mk, e_kev, n_ions=n_run, seed=int(1000 + e_kev))
+            entry = {
                 "mean_projected_range_um": r["mean_projected_range_um"],
                 "longitudinal_straggling_um": r["longitudinal_straggling_um"],
                 "straggling_fraction": r["straggling_fraction"],
                 "lateral_rms_um": r["lateral_rms_um"],
                 "reflection_number_fraction": r["reflection_number_fraction"],
                 "vacancies_per_ion": r["vacancies_per_ion"],
+                "sputtering_raw_counts": r["sputtering_raw_counts"],
                 "total_sputtering_yield": r["total_sputtering_yield_atoms_per_ion"],
+                "total_sputtering_ci95_garwood": r["total_sputtering_ci95_garwood"],
                 "total_sputtering_95_upper_bound": r["total_sputtering_95_upper_bound"],
                 "sputtering_by_species": r["sputtering_yield_by_species"],
                 "yield_n_s_per_ma": r["yield_n_s_per_ma"],
@@ -386,6 +475,10 @@ def validate_blind_experimental_benchmarks(n_ions: int = 25_000) -> Dict[str, An
                 "q_beam": r["q_beam"],
                 "energy_conservation_sum": r["energy_conservation_sum"],
             }
+            if abs(e_kev - 250.0) < 1.0:
+                entry["z_um"] = r["z_um"]
+                entry["elec_dose_kev_per_ion_per_um"] = r["elec_dose_kev_per_ion_per_um"]
+            row[mk] = entry
         row["lit_vs_tit_yield_ratio"] = row["LiT"]["yield_n_s_per_ma"] / max(row["TiT_1.5"]["yield_n_s_per_ma"], 1.0)
         row["lit_vs_sct2_yield_ratio"] = row["LiT"]["yield_n_s_per_ma"] / max(row["ScT_2"]["yield_n_s_per_ma"], 1.0)
         energy_sweep.append(row)
@@ -440,5 +533,6 @@ def validate_blind_experimental_benchmarks(n_ions: int = 25_000) -> Dict[str, An
                 "requires back-fitting effective T-replacement efficiency eta_repl ~ 0.15-0.40."
             ),
         },
+        "srim2013_pstar_code_benchmark": benchmark_vs_srim_and_pstar(n_ions=6_000),
         "energy_sweep_100_to_400kev": energy_sweep,
     }

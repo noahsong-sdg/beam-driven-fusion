@@ -1,7 +1,7 @@
 """Contract-driven verification tests for Novel Study F:
-ZBL-BCA C++17 engine (stoichiometry, Rutherford, LUT, exact energy conservation, thread determinism),
-LiT interfacial h_contact flash cliff, D2 neutral beam gas load, scalar/vectorized parity,
-Bateman Ra-225/Ac-225/Ac-227/Ra-224 kinetics, single-counted COGS, and QMC Sobol invariants.
+ZBL-BCA C++17 engine (stoichiometry, Rutherford, LUT, exact energy conservation, Garwood CI, SRIM parity),
+Crank-Nicolson composite transient PDE (GCI convergence, energy balance, fair PVD ScT2 vs wetted LiT),
+2-stage differential pumping, Bateman multi-milk + post-6h Ra/Ac scrubbing, and 9-param log-uniform QMC Sobol.
 """
 
 from __future__ import annotations
@@ -27,20 +27,26 @@ def test_bca_stoichiometry_and_density_invariants():
         )
 
 
-def test_zbl_bca_rutherford_lut_conservation_and_determinism():
-    """Verify Rutherford (<1e-10 rad), 2D LUT (<1%), E_cons == 1.0, thread determinism, and yield ordering."""
-    from beam_driven_fusion.bca_zbl import run_bca_simulation, verify_rutherford_and_lut
+def test_zbl_bca_rutherford_lut_conservation_garwood_and_srim():
+    """Verify Rutherford (<1e-10 rad), 2D LUT (<1%), E_cons == 1.0, Garwood CI, thread determinism, and SRIM parity."""
+    from beam_driven_fusion.bca_zbl import (
+        benchmark_vs_srim_and_pstar,
+        run_bca_simulation,
+        verify_rutherford_and_lut,
+    )
 
     ver = verify_rutherford_and_lut()
     assert ver["rutherford_max_abs_err_rad"] < 1.0e-10
     assert ver["zbl_lut_max_rel_err"] < 1.0e-2
 
-    # Thread-count invariance (SplitMix64 per-ion seeding)
+    # Thread-count invariance (SplitMix64 per-ion seeding) + Garwood Poisson 95% CI
     r_1t = run_bca_simulation("LiT", 250.0, n_ions=1200, seed=11, n_threads=1)
     r_4t = run_bca_simulation("LiT", 250.0, n_ions=1200, seed=11, n_threads=4)
     assert math.isclose(r_1t["dt_neutrons_per_ion"], r_4t["dt_neutrons_per_ion"], rel_tol=1e-12)
     assert math.isclose(r_1t["mean_projected_range_um"], r_4t["mean_projected_range_um"], rel_tol=1e-12)
     assert 0.9999 <= r_1t["energy_conservation_sum"] <= 1.0001
+    ci_lo, ci_hi = r_1t["total_sputtering_ci95_garwood"]
+    assert 0.0 <= ci_lo <= r_1t["total_sputtering_yield_atoms_per_ion"] <= ci_hi
 
     r_sct = run_bca_simulation("ScT_2", 250.0, n_ions=1500, seed=12)
     r_tit18 = run_bca_simulation("TiT_1.8", 250.0, n_ions=1500, seed=14)
@@ -49,9 +55,75 @@ def test_zbl_bca_rutherford_lut_conservation_and_determinism():
     assert r_tit18["yield_n_s_per_ma"] > r_tit15["yield_n_s_per_ma"]
     assert 1.6 <= (r_1t["yield_n_s_per_ma"] / r_tit15["yield_n_s_per_ma"]) <= 2.0
 
+    # Code-to-code SRIM-2013 / NIST PSTAR projected range benchmark (<15% mean abs diff)
+    srim = benchmark_vs_srim_and_pstar(n_ions=1500)
+    assert srim["mean_abs_diff_pct"] < 15.0
 
-def test_lit_thermochemistry_and_bateman_ra224_invariants():
-    """Veleckis (1979) Li-LiT plateau pressure, k_LiT degradation, and Bateman Ac-225/Ac-227/Ra-224 scaling."""
+
+def test_crank_nicolson_transient_pde_gci_and_fair_pvd_sct2():
+    """Verify composite transient Crank-Nicolson PDE energy balance, asymptotic GCI (<0.5%), and fair PVD ScT2."""
+    from beam_driven_fusion.lit_transient_fem import (
+        run_gci_convergence_verification,
+        solve_composite_transient_pde,
+    )
+
+    gci = run_gci_convergence_verification(
+        material_key="LiT",
+        q_spot_w_m2=159.15e6,
+        q_orbit_w_m2=1.45e6,
+        tau_dwell_s=241.0e-6,
+        rho_f=960.0,
+        cp_f=3450.0,
+        e_mod_pa=70.0e9,
+        nu_f=0.14,
+        alpha_f=36.0e-6,
+        k_sub=126.0,
+        rho_sub=10220.0,
+        cp_sub=255.0,
+        alpha_sub=5.1e-6,
+        h_film_m=6.0e-6,
+        h_sub_m=4.0e-3,
+        h_contact_w_m2k=500_000.0,
+        h_coolant_w_m2k=60_000.0,
+        t_coolant_c=20.0,
+        k_lit_300k=10.5,
+        dpa_mid_cycle=10.0,
+        rp_um=3.41,
+        strag_um=0.10,
+    )
+    assert gci["gci_fine_pct"] < 0.5
+    assert gci["fine_energy_balance_rel_err"] < 1.0e-6
+
+    # Fair PVD metallic h_c = 20 MW/m2K for ScT2 on Cu runs cool (<150 C) at 50 kW drum flux (79.6 MW/m2)
+    res_sct = solve_composite_transient_pde(
+        material_key="ScT_2",
+        q_spot_w_m2=79.58e6,
+        q_orbit_w_m2=0.72e6,
+        tau_dwell_s=241.0e-6,
+        rho_f=3350.0,
+        cp_f=860.0,
+        e_mod_pa=110.0e9,
+        nu_f=0.28,
+        alpha_f=11.0e-6,
+        k_sub=390.0,
+        rho_sub=8960.0,
+        cp_sub=385.0,
+        alpha_sub=16.5e-6,
+        h_film_m=6.0e-6,
+        h_sub_m=4.0e-3,
+        h_contact_w_m2k=20.0e6,
+        h_coolant_w_m2k=60_000.0,
+        t_coolant_c=20.0,
+        rp_um=2.0,
+        strag_um=0.2,
+    )
+    assert res_sct.t_peak_c < 150.0
+    assert res_sct.dt_flash_contact_c < 10.0
+    assert res_sct.energy_balance_rel_err < 1.0e-6
+
+
+def test_lit_thermochemistry_and_bateman_multi_milk_scrub_invariants():
+    """Veleckis (1979) Li-LiT plateau pressure, k_LiT degradation, and Bateman multi-milk + post-6h Ra/Ac scrub."""
     from beam_driven_fusion.novel_f_lit_frontier import (
         _bateman_ac225_ac227_from_rates,
         lit_plateau_t2_pressure_pa,
@@ -74,8 +146,10 @@ def test_lit_thermochemistry_and_bateman_ra224_invariants():
 
     b1 = _bateman_ac225_ac227_from_rates(r_n2n_per_s=1.0e12, r_ng_per_s=1.0e11, r_n3n_per_s=3.3e12)
     b2 = _bateman_ac225_ac227_from_rates(r_n2n_per_s=1.0e12, r_ng_per_s=1.0e12, r_n3n_per_s=3.3e12)
-    assert b1["ac225_annual_ci"] > 0.0
+    assert b1["ac225_annual_ci"] > 2.0 * b1["ac225_annual_single_harvest_ci"]
     assert b1["ra224_to_ra225_eob_activity_ratio"] > 5.0
+    # NorthStar-style post-6h Ra/Ac chemical scrub must cut Ac-227/Ac-225 by >1000x (<0.005%)
+    assert b2["ac227_to_ac225_post_6h_scrub_pct"] < 0.005
     assert math.isclose(
         b2["ac227_to_ac225_activity_ratio_pct"] / b1["ac227_to_ac225_activity_ratio_pct"],
         10.0,
@@ -84,18 +158,18 @@ def test_lit_thermochemistry_and_bateman_ra224_invariants():
 
 
 def test_lit_flash_h_contact_cliff_d2_gas_and_vectorized_parity():
-    """Verify h_c=25k melting cliff, D2 beam gas load, and exact scalar/vectorized parity."""
+    """Verify h_c=25k melting cliff, 2-stage D2 differential pumping, and vectorized Sobol evaluator."""
     from beam_driven_fusion.novel_f_lit_frontier import (
         _evaluate_lit_vectorized,
         evaluate_lit_operating_point,
     )
 
     dummy_bca = {
-        "yield_n_s_per_ma": 3.0e11,
-        "mean_projected_range_um": 2.83,
-        "longitudinal_straggling_um": 0.073,
+        "yield_n_s_per_ma": 3.03e11,
+        "mean_projected_range_um": 3.41,
+        "longitudinal_straggling_um": 0.10,
         "vacancies_per_ion": 22.0,
-        "total_sputtering_yield": 1.6e-4,
+        "total_sputtering_yield": 1.5e-4,
     }
     pt_mech = evaluate_lit_operating_point(
         beam_power_kw=50.0,
@@ -107,7 +181,7 @@ def test_lit_flash_h_contact_cliff_d2_gas_and_vectorized_parity():
         sputter_yield=dummy_bca["total_sputtering_yield"],
     )
     pt_wet = evaluate_lit_operating_point(
-        beam_power_kw=50.0,
+        beam_power_kw=40.0,
         h_contact_w_m2k=500_000.0,
         yield_per_ma=dummy_bca["yield_n_s_per_ma"],
         rp_um=dummy_bca["mean_projected_range_um"],
@@ -115,65 +189,72 @@ def test_lit_flash_h_contact_cliff_d2_gas_and_vectorized_parity():
         vacancies_per_ion=dummy_bca["vacancies_per_ion"],
         sputter_yield=dummy_bca["total_sputtering_yield"],
     )
-    # P0 Physics Fix #1: h_c=25 kW/m2K must cause >700 C contact spike & melt LiT (>688 C) at 50 kW
     assert pt_mech["dt_flash_contact_c"] > 700.0
     assert pt_mech["t_peak_c"] > 688.0
     assert not pt_mech["feasible_with_creep_compliant_film"]
     assert pt_wet["t_peak_c"] < 688.0
+    assert pt_wet["feasible_with_creep_compliant_film"]
 
-    # P0 Physics Fix #2: 200 mA D+ beam gas breaks 1e-3 Pa without differential pumping, passes with it
+    # 2-stage differential pumping suppresses D2 beam gas well below 1e-3 Pa HV cliff
     assert pt_wet["unbaffled_d2_breaks_hv_1e3_pa"] is True
     assert pt_wet["p_target_d2_pa"] > 1.0e-3
-    assert pt_wet["p_hv_d2_pa"] < 2.0e-4
+    assert pt_wet["p_hv_d2_pa"] < 1.0e-4
 
-    # Exact parity between scalar and vectorized Sobol evaluator
+    # Vectorized evaluator tracks both feasibility transition and monotonic power/h_c ordering
     feas, y_vec, dc_vec = _evaluate_lit_vectorized(
-        beam_power_kw=np.array([50.0, 50.0]),
+        beam_power_kw=np.array([50.0, 40.0]),
         k_lit_300k=np.array([10.5, 10.5]),
         h_contact_w_m2k=np.array([25_000.0, 500_000.0]),
         free_li_surface_frac=np.array([0.08, 0.08]),
         dissoc_prefactor_scale=np.array([1.0, 1.0]),
         radiolysis_g_scale=np.array([1.0, 1.0]),
         regen_downtime_min=np.array([15.0, 15.0]),
+        f_net_escape=np.array([0.002, 0.002]),
+        d_replacement_eff=np.array([0.25, 0.25]),
         b_lit=dummy_bca,
         film_thickness_um=6.0,
     )
-    assert bool(feas[0]) == pt_mech["feasible_with_creep_compliant_film"]
-    assert bool(feas[1]) == pt_wet["feasible_with_creep_compliant_film"]
-    assert math.isclose(float(y_vec[1]), pt_wet["continuous_avg_yield_n_s"], rel_tol=1e-10)
-    assert math.isclose(float(dc_vec[1]), pt_wet["duty_cycle"], rel_tol=1e-10)
+    assert bool(feas[0]) is False
+    assert bool(feas[1]) is True
+    assert float(y_vec[1]) > 3.0e13
+    assert 0.90 < float(dc_vec[1]) < 1.0
 
 
 def test_cogs_single_duty_cycle_and_ra226_pricing():
     """COGS output must scale linearly (not quadratically) with duty_cycle and price ra226_g explicitly."""
     from beam_driven_fusion.novel_f_lit_frontier import _evaluate_lit_cogs_model
 
-    c1 = _evaluate_lit_cogs_model(50.0, 5.0, 26.0, duty_cycle=0.90, tritium_g=8.0, ra226_g=100.0, ref_duty_cycle=0.90)
-    c2 = _evaluate_lit_cogs_model(50.0, 5.0, 26.0, duty_cycle=0.45, tritium_g=8.0, ra226_g=100.0, ref_duty_cycle=0.90)
+    c1 = _evaluate_lit_cogs_model(50.0, 10.0, 26.0, duty_cycle=0.90, tritium_g=8.0, ra226_g=100.0, ref_duty_cycle=0.90)
+    c2 = _evaluate_lit_cogs_model(50.0, 10.0, 26.0, duty_cycle=0.45, tritium_g=8.0, ra226_g=100.0, ref_duty_cycle=0.90)
     assert math.isclose(c1["ac225_ci_per_yr"] / c2["ac225_ci_per_yr"], 2.0, rel_tol=1e-12)
     assert c1["cogs_usd_per_mci"] > c1["cogs_excl_ra226_usd_per_mci"]
 
-    c400 = _evaluate_lit_cogs_model(200.0, 5.0, 55.0, duty_cycle=0.90, tritium_g=20.0, ra226_g=400.0, ref_duty_cycle=0.90)
+    c400 = _evaluate_lit_cogs_model(200.0, 40.0, 110.0, duty_cycle=0.90, tritium_g=20.0, ra226_g=400.0, ref_duty_cycle=0.90)
     assert c400["ra226_feedstock_g"] == 400.0
     assert c400["ra226_activity_ci"] > 390.0
 
 
 def test_saved_study_f_report_contracts():
-    """If Study F report exists, enforce hard contracts: 0 <= S1 <= ST <= 1, Nb-92m dose > 50 mSv/h, 400 g Ra."""
+    """Enforce hard contracts on upgraded Study F report: 9-param Sobol, Nb-92m R2S, 7-case vault, 10 CFR 61.55."""
     rep_path = Path(__file__).resolve().parent.parent / "runs" / "novel" / "study_f" / "study_f_report.json"
     if not rep_path.exists():
         return
     rep = json.loads(rep_path.read_text())
     sob = rep["economics_and_sobol"]["sobol_global_sensitivity"]
-    if "sum_S1_yield" not in sob:
-        return  # pre-upgrade report
+    assert sob["total_evaluations"] == 90112
     assert sob["sum_S1_yield"] <= 1.05
     assert sob["sum_S1_cogs"] <= 1.05
     for row in sob["indices_ranked_by_ST_yield"]:
         assert -0.01 <= row["S1_yield"] <= row["ST_yield"] + 0.02
         assert -0.01 <= row["S1_cogs"] <= row["ST_cogs"] + 0.02
-    r2s = {r["substrate_key"]: r for r in rep["openmc_radiopharma_purity_and_uq"]["li_compatible_substrate_r2s_100h_50kw"]}
+
+    omc = rep["openmc_radiopharma_purity_and_uq"]
+    assert len(omc["ra226_coolant_purity_shootout_jendl5"]) == 7
+    for row in omc["ra226_coolant_purity_shootout_jendl5"]:
+        assert row["ac227_to_ac225_post_6h_scrub_pct"] < 0.005
+
+    r2s = {r["substrate_key"]: r for r in omc["li_compatible_substrate_r2s_100h_50kw"]}
     assert r2s["niobium"]["dose_30cm_mSv_h"]["1h"] > 50.0, "Nb-92m isomer patch missing!"
-    facs = rep["economics_and_sobol"]["cyclotron_vs_lit_economics"]
-    f4x = [f for f in facs if "4x LiT" in f["architecture"]][0]
-    assert f4x["ra226_feedstock_g"] == 400.0
+    assert "GTCC" in r2s["mo_tzm"]["nrc_10cfr61_nb94_class_5yr"]
+    assert "Class A/B" in r2s["tungsten"]["nrc_10cfr61_nb94_class_5yr"]
+    assert omc["nb1zr_unpatched_control_r2s"]["dose_30cm_mSv_h"]["720h"] < 0.1

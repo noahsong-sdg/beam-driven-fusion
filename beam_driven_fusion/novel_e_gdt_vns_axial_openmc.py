@@ -365,9 +365,12 @@ def _run_mirror_chrysopoeia_blanket(
     z_bot = openmc.ZPlane(z0=-half_length_cm - 2.0, boundary_type="vacuum")
     z_top = openmc.ZPlane(z0=+half_length_cm + 2.0, boundary_type="vacuum")
 
-    # Optional realistic NBI duct cutouts: 2 opposing 25 cm radius horizontal/oblique ports at z = 0
+    # Optional realistic 45-deg oblique opposing NBI duct cutouts (r = 25 cm cylinder along (1,0,1)/sqrt(2),
+    # intersecting the high-flux sloshing turning-point zone z ~ +/-77.5 cm across the blanket walls!)
     if include_nbi_ports:
-        port_cyl = openmc.XCylinder(r=25.0)  # cuts through +x and -x blanket walls at z = 0
+        # Cylinder axis u = (1/sqrt(2), 0, 1/sqrt(2)) through origin:
+        # x^2 + y^2 + z^2 - ((x+z)/sqrt(2))^2 = R^2  =>  0.5*x^2 + y^2 + 0.5*z^2 - x*z - R^2 = 0
+        port_cyl = openmc.Quadric(a=0.5, b=1.0, c=0.5, d=0.0, e=0.0, f=-1.0, g=0.0, h=0.0, j=0.0, k=-(25.0**2))
         port_reg = -port_cyl & +r_p & -r_eu
     else:
         port_reg = None

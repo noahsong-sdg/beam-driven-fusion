@@ -601,7 +601,8 @@ int main(int argc, char** argv) {
                     double dEdx_e = 0.0;
                     double omega2_per_ang = 0.0;
                     if (p.is_primary) {
-                        prim_tbl.eval_stop(p.E_ev, dEdx_e, omega2_per_ang);
+                        double E_eval = std::max(p.E_ev - acc_de_mean, 1.0);
+                        prim_tbl.eval_stop(E_eval, dEdx_e, omega2_per_ang);
                     } else {
                         for (size_t k = 0; k < n_sp; ++k) {
                             double n_s = n_tot_ang3 * species[k].frac;
@@ -610,27 +611,32 @@ int main(int argc, char** argv) {
                     }
 
                     double dE_mean = dEdx_e * L_mean;
-                    double dE_elec = dE_mean;
+                    double dE_elec = 0.0;
                     if (p.is_primary && omega2_per_ang > 0.0) {
-                        // Accumulate Bohr/Chu straggling until mean >= 5*sigma (~100-200 Ang) so
-                        // Gaussian fluctuations have zero positive truncation bias (E[delta] == 0).
+                        // Accumulate continuous electronic loss + Bohr/Chu variance until mean >= 5*sigma
+                        // (~100-200 Ang), then apply a STRICTLY NON-NEGATIVE macro-step deduction
+                        // dE_elec = acc_de_mean + delta >= 0.1*acc_de_mean > 0 (zero energy gain, zero bias!).
                         acc_de_mean += dE_mean;
                         acc_om2_l += omega2_per_ang * L_mean;
-                        if (acc_de_mean * acc_de_mean >= 25.0 * acc_om2_l) {
+                        bool flush = (acc_de_mean * acc_de_mean >= 25.0 * acc_om2_l)
+                                     || (p.E_ev - acc_de_mean <= E_cutoff)
+                                     || (p.z + p.uz * L_mean < 0.0)
+                                     || (p.z + p.uz * L_mean >= thick_ang);
+                        if (flush) {
                             double sig_acc = std::sqrt(acc_om2_l);
-                            double lim = std::min(0.9 * acc_de_mean, 0.9 * std::max(p.E_ev - dE_mean, 0.0));
-                            if (lim > 0.0) {
-                                double delta = std::clamp(sig_acc * rng.n01(), -lim, lim);
-                                // Apply symmetric zero-mean straggling fluctuation over the accumulated macro-step
-                                dE_elec = dE_mean + delta;
-                            }
+                            double lim = 0.9 * acc_de_mean;
+                            double delta = (lim > 0.0 && sig_acc > 0.0) ? std::clamp(sig_acc * rng.n01(), -lim, lim) : 0.0;
+                            dE_elec = acc_de_mean + delta;  // strictly >= 0.1 * acc_de_mean > 0
                             acc_de_mean = 0.0;
                             acc_om2_l = 0.0;
                         }
+                    } else {
+                        dE_elec = dE_mean;
                     }
+                    if (dE_elec < 0.0) dE_elec = 0.0;
                     if (dE_elec >= p.E_ev) dE_elec = p.E_ev;
 
-                    double E_mid = p.E_ev - 0.5 * dE_elec;
+                    double E_mid = std::max(p.E_ev - acc_de_mean - 0.5 * dE_elec, 0.0);
                     double z_mid = p.z + 0.5 * p.uz * L_mean;
 
                     if (p.is_primary && n_t_ang3 > 0.0 && z_mid >= dead_ang && z_mid <= thick_ang) {
