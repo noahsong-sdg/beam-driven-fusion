@@ -141,11 +141,43 @@ ICRU49Coeff get_icru49(int Z) {
     }
 }
 
+// Exact ICRU-49 / NIST PSTAR log-log proton electronic stopping [eV / (10^15 at/cm^2)] for H (Z=1) and Li (Z=3)
+// Eliminates the 4-parameter Andersen-Ziegler slope error on light-Z hydrides (LiH/LiT) across 10-1000 keV/u.
+double pstar_interp_ev_e15(double T_kev, const double* e_grid, const double* s_grid, int n) {
+    if (T_kev <= 0.0) return 0.0;
+    if (T_kev <= e_grid[0]) {
+        return s_grid[0] * std::sqrt(T_kev / e_grid[0]);
+    }
+    if (T_kev >= e_grid[n - 1]) {
+        return s_grid[n - 1] * (e_grid[n - 1] / T_kev);
+    }
+    int lo = 0, hi = n - 1;
+    while (hi - lo > 1) {
+        int mid = (lo + hi) >> 1;
+        if (e_grid[mid] <= T_kev) lo = mid;
+        else hi = mid;
+    }
+    double u = (std::log(T_kev) - std::log(e_grid[lo])) / (std::log(e_grid[hi]) - std::log(e_grid[lo]));
+    return std::exp((1.0 - u) * std::log(s_grid[lo]) + u * std::log(s_grid[hi]));
+}
+
 // Electronic stopping cross-section S_e [eV * Angstrom^2] for ion (Z1, m1) in target species Z2
 double electronic_stopping_ev_ang2(double E_ev, int Z1, double m1_u, int Z2) {
     if (E_ev <= 1.0) return 0.0;
     if (Z1 == 1) {
         double T_kev = (E_ev * 1e-3) * (M_P_U / m1_u);
+        if (Z2 == 1) {
+            // ICRU-49 / NIST PSTAR proton stopping in H (solid/condensed H2 ref, eV / 10^15 at/cm^2)
+            static constexpr double E_H[14] = {1.0, 2.5, 5.0, 10.0, 15.0, 25.0, 40.0, 50.0, 75.0, 100.0, 150.0, 200.0, 300.0, 500.0};
+            static constexpr double S_H[14] = {0.88, 1.39, 1.96, 2.75, 3.55, 4.92, 6.01, 6.26, 6.08, 5.45, 4.24, 3.46, 2.57, 1.74};
+            return pstar_interp_ev_e15(T_kev, E_H, S_H, 14) * 10.0;
+        }
+        if (Z2 == 3) {
+            // ICRU-49 / NIST PSTAR proton stopping in Li (solid, eV / 10^15 at/cm^2)
+            static constexpr double E_LI[14] = {1.0, 2.5, 5.0, 10.0, 15.0, 25.0, 40.0, 50.0, 75.0, 100.0, 150.0, 200.0, 300.0, 500.0};
+            static constexpr double S_LI[14] = {1.92, 3.04, 4.30, 6.08, 7.35, 9.02, 10.32, 10.62, 10.61, 10.02, 8.63, 7.47, 5.83, 4.10};
+            return pstar_interp_ev_e15(T_kev, E_LI, S_LI, 14) * 10.0;
+        }
         double T_eval = std::max(T_kev, 10.0);
         double low_scale = (T_kev < 10.0) ? std::sqrt(std::max(T_kev, 0.0) / 10.0) : 1.0;
         ICRU49Coeff c = get_icru49(Z2);
@@ -595,14 +627,26 @@ int main(int argc, char** argv) {
                 const double E_cutoff = p.is_primary ? 10.0 : 2.0;
                 double acc_de_mean = 0.0;
                 double acc_om2_l = 0.0;
+                // Randomize first macro-step flush phase per ion to eliminate bin-beating Moire sawtooth
+                double flush_k2 = 25.0 * (0.15 + 0.85 * rng.u01());
+                double z_macro_start = p.z;
+                int refl_guard = 0;
                 int step_guard = 0;
                 while (p.E_ev > E_cutoff && step_guard++ < 600000) {
                     // Exact lattice spacing L_step = L_mean EVERYWHERE (eliminates high-E Poisson bias)
                     double dEdx_e = 0.0;
                     double omega2_per_ang = 0.0;
+                    double E_eff_pre = std::max(p.E_ev - acc_de_mean, 0.0);
+                    if (E_eff_pre <= E_cutoff) {
+                        double dE_rem = std::min(acc_de_mean, p.E_ev);
+                        p.E_ev -= dE_rem;
+                        out.total_edep_elec_ev += dE_rem;
+                        acc_de_mean = 0.0;
+                        acc_om2_l = 0.0;
+                        break;
+                    }
                     if (p.is_primary) {
-                        double E_eval = std::max(p.E_ev - acc_de_mean, 1.0);
-                        prim_tbl.eval_stop(E_eval, dEdx_e, omega2_per_ang);
+                        prim_tbl.eval_stop(std::max(E_eff_pre, 1.0), dEdx_e, omega2_per_ang);
                     } else {
                         for (size_t k = 0; k < n_sp; ++k) {
                             double n_s = n_tot_ang3 * species[k].frac;
@@ -610,15 +654,21 @@ int main(int argc, char** argv) {
                         }
                     }
 
-                    double dE_mean = dEdx_e * L_mean;
+                    double dE_mean = std::min(dEdx_e * L_mean, E_eff_pre);
+                    double z_mid = p.z + 0.5 * p.uz * L_mean;
                     double dE_elec = 0.0;
+                    double delta_applied = 0.0;
+                    bool did_flush = false;
                     if (p.is_primary && omega2_per_ang > 0.0) {
-                        // Accumulate continuous electronic loss + Bohr/Chu variance until mean >= 5*sigma
-                        // (~100-200 Ang), then apply a STRICTLY NON-NEGATIVE macro-step deduction
-                        // dE_elec = acc_de_mean + delta >= 0.1*acc_de_mean > 0 (zero energy gain, zero bias!).
+                        // Deposit smooth per-step mean electronic dose into depth bins (eliminates Moire aliasing),
+                        // while accumulating variance for strictly non-negative macro-step straggling deductions.
+                        if (z_mid >= 0.0 && z_mid < z_max_ang) {
+                            int bidx_s = static_cast<int>(z_mid * inv_dz_bin);
+                            if (bidx_s >= 0 && bidx_s < n_bins) out.bin_edep_elec_ev[bidx_s] += dE_mean;
+                        }
                         acc_de_mean += dE_mean;
                         acc_om2_l += omega2_per_ang * L_mean;
-                        bool flush = (acc_de_mean * acc_de_mean >= 25.0 * acc_om2_l)
+                        bool flush = (acc_de_mean * acc_de_mean >= flush_k2 * acc_om2_l)
                                      || (p.E_ev - acc_de_mean <= E_cutoff)
                                      || (p.z + p.uz * L_mean < 0.0)
                                      || (p.z + p.uz * L_mean >= thick_ang);
@@ -626,18 +676,32 @@ int main(int argc, char** argv) {
                             double sig_acc = std::sqrt(acc_om2_l);
                             double lim = 0.9 * acc_de_mean;
                             double delta = (lim > 0.0 && sig_acc > 0.0) ? std::clamp(sig_acc * rng.n01(), -lim, lim) : 0.0;
-                            dE_elec = acc_de_mean + delta;  // strictly >= 0.1 * acc_de_mean > 0
+                            dE_elec = std::min(acc_de_mean + delta, p.E_ev);
+                            delta_applied = dE_elec - acc_de_mean;
+                            double z_fl = 0.5 * (z_macro_start + p.z + p.uz * L_mean);
+                            if (z_fl >= 0.0 && z_fl < z_max_ang) {
+                                int bidx_f = static_cast<int>(z_fl * inv_dz_bin);
+                                if (bidx_f >= 0 && bidx_f < n_bins) {
+                                    out.bin_edep_elec_ev[bidx_f] = std::max(0.0, out.bin_edep_elec_ev[bidx_f] + delta_applied);
+                                }
+                            }
                             acc_de_mean = 0.0;
                             acc_om2_l = 0.0;
+                            flush_k2 = 25.0;
+                            z_macro_start = p.z + p.uz * L_mean;
+                            did_flush = true;
                         }
                     } else {
-                        dE_elec = dE_mean;
+                        dE_elec = std::min(dE_mean, p.E_ev);
+                        if (z_mid >= 0.0 && z_mid < z_max_ang) {
+                            int bidx_s = static_cast<int>(z_mid * inv_dz_bin);
+                            if (bidx_s >= 0 && bidx_s < n_bins) out.bin_edep_elec_ev[bidx_s] += dE_elec;
+                        }
                     }
                     if (dE_elec < 0.0) dE_elec = 0.0;
                     if (dE_elec >= p.E_ev) dE_elec = p.E_ev;
 
-                    double E_mid = std::max(p.E_ev - acc_de_mean - 0.5 * dE_elec, 0.0);
-                    double z_mid = p.z + 0.5 * p.uz * L_mean;
+                    double E_mid = std::max(E_eff_pre - 0.5 * dE_mean, 0.0);
 
                     if (p.is_primary && n_t_ang3 > 0.0 && z_mid >= dead_ang && z_mid <= thick_ang) {
                         double sig = prim_tbl.eval_dt_sig(E_mid);
@@ -653,18 +717,23 @@ int main(int argc, char** argv) {
                     p.y += p.uy * L_mean;
                     p.z += p.uz * L_mean;
                     p.E_ev -= dE_elec;
-
                     out.total_edep_elec_ev += dE_elec;
-                    if (z_mid >= 0.0 && z_mid < z_max_ang) {
-                        int bidx = static_cast<int>(z_mid * inv_dz_bin);
-                        if (bidx >= 0 && bidx < n_bins) out.bin_edep_elec_ev[bidx] += dE_elec;
-                    }
+                    (void)did_flush;
 
-                    // Surface exit (backscattering or sputtering)
+                    // Surface exit (backscattering or sputtering; specular reflection for sub-barrier recoils)
                     if (p.z < 0.0) {
+                        if (acc_de_mean > 0.0) {
+                            double dE_rem = std::min(acc_de_mean, p.E_ev);
+                            p.E_ev -= dE_rem;
+                            out.total_edep_elec_ev += dE_rem;
+                            acc_de_mean = 0.0;
+                            acc_om2_l = 0.0;
+                        }
                         if (p.is_primary) {
                             ++out.n_reflected;
                             out.reflected_energy_ev += p.E_ev;
+                            p.E_ev = -1.0;
+                            break;
                         } else if (p.sp_idx >= 0) {
                             double U_s = species[p.sp_idx].U_surf_ev;
                             double E_perp = p.E_ev * p.uz * p.uz;
@@ -672,18 +741,34 @@ int main(int argc, char** argv) {
                                 out.sputtered_by_species[p.sp_idx] += 1.0;
                                 out.sputtered_energy_ev += (p.E_ev - U_s);
                                 out.total_edep_nuc_ev += U_s;  // surface barrier absorbed by solid
+                                p.E_ev = -1.0;
+                                break;
+                            } else if (refl_guard++ < 8) {
+                                // Specular reflection back into solid when perpendicular energy <= surface binding U_s
+                                p.uz = std::abs(p.uz);
+                                p.z = std::min(std::abs(p.z), 0.5 * L_mean);
+                                continue;
                             } else {
                                 out.total_edep_nuc_ev += p.E_ev;
+                                p.E_ev = -1.0;
+                                break;
                             }
                         } else {
                             out.total_edep_nuc_ev += p.E_ev;
+                            p.E_ev = -1.0;
+                            break;
                         }
-                        p.E_ev = -1.0;
-                        break;
                     }
 
                     // Transmission through film
                     if (p.z >= thick_ang) {
+                        if (acc_de_mean > 0.0) {
+                            double dE_rem = std::min(acc_de_mean, p.E_ev);
+                            p.E_ev -= dE_rem;
+                            out.total_edep_elec_ev += dE_rem;
+                            acc_de_mean = 0.0;
+                            acc_om2_l = 0.0;
+                        }
                         if (p.is_primary) {
                             ++out.n_transmitted;
                             out.transmitted_energy_ev += p.E_ev;
@@ -694,7 +779,17 @@ int main(int argc, char** argv) {
                         break;
                     }
 
-                    if (p.E_ev <= E_cutoff) break;
+                    double E_coll = std::max(p.E_ev - acc_de_mean, 0.0);
+                    if (E_coll <= E_cutoff) {
+                        if (acc_de_mean > 0.0) {
+                            double dE_rem = std::min(acc_de_mean, p.E_ev);
+                            p.E_ev -= dE_rem;
+                            out.total_edep_elec_ev += dE_rem;
+                            acc_de_mean = 0.0;
+                            acc_om2_l = 0.0;
+                        }
+                        break;
+                    }
 
                     // Select target species
                     double r_sp = rng.u01();
@@ -712,14 +807,14 @@ int main(int argc, char** argv) {
 
                     double eps, b_red, m_ratio, gamma_m;
                     if (p.is_primary) {
-                        eps = p.E_ev * tgt.eps_fac_prim;
+                        eps = E_coll * tgt.eps_fac_prim;
                         b_red = p_imp * tgt.inv_a_u_prim;
                         m_ratio = tgt.m_ratio_prim;
                         gamma_m = tgt.gamma_m_prim;
                     } else {
                         double a_u = 0.8854 * A0_ANG / (p.Z_pow023 + tgt.Z_pow023);
                         double m1 = p.mass_u, m2 = tgt.mass_u;
-                        eps = (m2 / (m1 + m2)) * (p.E_ev * a_u) / (p.Z * tgt.Z * E2_4PIEPS0);
+                        eps = (m2 / (m1 + m2)) * (E_coll * a_u) / (p.Z * tgt.Z * E2_4PIEPS0);
                         b_red = p_imp / a_u;
                         m_ratio = m1 / m2;
                         gamma_m = 4.0 * m1 * m2 / ((m1 + m2) * (m1 + m2));
@@ -728,7 +823,7 @@ int main(int argc, char** argv) {
                     double theta_cm = lut.lookup(eps, b_red);
                     double sin_half = std::sin(0.5 * theta_cm);
                     double cos_half = std::cos(0.5 * theta_cm);
-                    double T_ev = gamma_m * p.E_ev * sin_half * sin_half;
+                    double T_ev = std::min(gamma_m * E_coll * sin_half * sin_half, E_coll);
 
                     // Algebraic lab deflection (zero atan2/sin/cos(theta_lab))
                     double cos_cm = 1.0 - 2.0 * sin_half * sin_half;

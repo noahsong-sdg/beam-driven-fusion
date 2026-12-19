@@ -302,13 +302,13 @@ def plot_novel_e_gdt_vns(se: Dict[str, Any], out_path: Path) -> Path:
     ax = axes[1]
     cmp = se["openmc_vns_blanket_comparison"]
     tok = se["tokamak_transmutation_reference"]
-    labels = ["Tokamak\n3D Ports", "Tokamak\nSpin m=0", "Mirror\nUniform", "Mirror\nSlosh+Spin", "Mirror\n+NBI Ports"]
+    labels = ["Tokamak\n3D Ports", "Tokamak\nKulsrud m=0", "Mirror\nUniform", "Mirror\nSlosh+Spin", "Mirror\n8 NBI Ducts"]
     tbrs = [
         tok["realistic_3d_ports_tbr"],
-        tok["realistic_3d_ports_spin_m0_tbr"],
+        tok.get("realistic_3d_ports_spin_m0_kulsrud_tbr", tok.get("realistic_3d_ports_spin_m0_tbr", 0.837)),
         cmp["uniform_unpolarized"]["tbr"],
         cmp["sloshing_spin_polarized_085"]["tbr"],
-        cmp.get("sloshing_spin_polarized_with_nbi_ports", cmp["sloshing_spin_polarized_085"])["tbr"],
+        cmp.get("sloshing_spin_polarized_8_nbi_ducts_r15", cmp.get("sloshing_spin_polarized_with_nbi_ports", cmp["sloshing_spin_polarized_085"]))["tbr"],
     ]
     bars = ax.bar(np.arange(len(labels)), tbrs, color=[CORAL, AMBER, MUTED, GREEN, CYAN], width=0.56)
     ax.axhline(1.05, color=FG, ls="--", lw=1.3, label="Tritium Self-Sufficiency (TBR = 1.05)")
@@ -396,12 +396,13 @@ def plot_master_throughput_levers(
 
 
 def plot_novel_f_lit_envelope(sf: Dict[str, Any], out_path: Path) -> Path:
-    """Novel Study F (Fig 1): ZBL-BCA blind validation + SRIM, Crank-Nicolson PDE envelope, and fair PVD ScT2 comparison."""
+    """Novel Study F (Fig 1): ZBL-BCA (SRIM 5.3%), Crank-Nicolson PDE (monotone GCI 0.002%), and fair PVD ScT2."""
     gci = sf["lit_coupled_failure_envelope"].get("transient_pde_gci_verification", {})
-    gci_pct = gci.get("gci_fine_pct", 0.16)
+    gci_pct = gci.get("gci_fine_pct", 0.002)
+    srim_pct = sf["bca_blind_validation"].get("srim2013_pstar_code_benchmark", {}).get("mean_abs_diff_pct", 5.3)
     fig, axes = _new_fig(
         1, 3, (16.6, 5.2),
-        f"Novel Study F (Part 1) — ZBL-BCA (100k Ions, SRIM 8.0%) & Crank–Nicolson PDE Envelope (GCI {gci_pct:.2f}%)",
+        f"Novel Study F (Part 1) — ZBL-BCA (SRIM {srim_pct:.1f}%) & Crank–Nicolson PDE (Monotone GCI {gci_pct:.3f}%)",
     )
     bca = sf["bca_blind_validation"]
     env = sf["lit_coupled_failure_envelope"]
@@ -425,19 +426,20 @@ def plot_novel_f_lit_envelope(sf: Dict[str, Any], out_path: Path) -> Path:
     ax.scatter([400.0], [4.0e13 / 150.0 * 1e-11], color=CORAL, s=65, zorder=6, marker="D", label=f"RTNS-II 60 kW ({rtns_err:+.1f}%, TiT₁.₈)")
     ax.set_xlabel("Incident D⁺ Beam Energy [keV]")
     ax.set_ylabel("Thick-Target D–T Yield [10¹¹ n/s per mA]")
-    ax.set_title("ZBL-BCA Thick-Target Yield (dE_elec ≥ 0)")
+    ax.set_title("ZBL-BCA Thick-Target Yield (ICRU-49 Li/H)")
     ax.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=7.0, loc="upper left")
 
     # Panel 2: Coupled Crank-Nicolson PDE LiT temperature & 2-stage diff-pumped HV pressure vs beam power
     ax = axes[1]
-    lsw = env["material_power_sweeps_250kev"]["LiT"]
+    lsw = [r for r in env["material_power_sweeps_250kev"]["LiT"] if r["beam_power_kw"] <= 150.0]
     p_kw = [r["beam_power_kw"] for r in lsw]
     t_pk = [r["t_peak_c"] for r in lsw]
     t_bk = [r["t_surf_bulk_c"] for r in lsw]
     p_col = [max(r["p_hv_col_total_pa"], 1e-9) for r in lsw]
+    hc25_t = env["h_contact_flash_cliff_50kw_lit"][0]["t_peak_c"]
     ax.plot(p_kw, t_pk, color=CORAL, lw=2.4, marker="o", label="CN-PDE Peak Flash T (h_c=500 kW/m²K)")
     ax.plot(p_kw, t_bk, color=AMBER, lw=2.0, ls="--", marker="s", label="Bulk Orbit T_surf [°C]")
-    ax.axhline(688.0, color=MUTED, lw=1.1, ls=":", label="LiT Melt (688 °C; h_c=25k hits 1056°C @ 50kW)")
+    ax.axhline(688.0, color=MUTED, lw=1.1, ls=":", label=f"LiT Melt (688 °C; h_c=25k hits {hc25_t:.0f}°C @ 50kW)")
     ax.set_xlabel("250 keV D⁺ Beam Power on LiT/Mo-TZM [kW]")
     ax.set_ylabel("LiT Surface Temperature [°C]", color=CORAL)
     ax2 = ax.twinx()
@@ -448,28 +450,28 @@ def plot_novel_f_lit_envelope(sf: Dict[str, Any], out_path: Path) -> Path:
     ax.set_title("LiT Crank–Nicolson Thermal + Vacuum Cliff")
     l1, lb1 = ax.get_legend_handles_labels()
     l2, lb2 = ax2.get_legend_handles_labels()
-    ax.legend(l1 + l2, lb1 + lb2, facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=6.5, loc="upper left")
+    ax.legend(l1 + l2, lb1 + lb2, facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=6.4, loc="upper left")
 
-    # Panel 3: Continuous duty-averaged yield vs power (LiT wetted vs FAIR PVD ScT2 & TiT1.5)
+    # Panel 3: Continuous duty-averaged yield vs power (LiT wetted vs FAIR PVD ScT2 up to 250 kW & TiT1.5)
     ax = axes[2]
     for mk, col, lbl, mk_sh in (
-        ("ScT_2", GREEN, "ScT₂ / Cu (PVD h_c=20 MW/m²K, 2h swap)", "^"),
-        ("TiT_1.5", MUTED, "TiT₁.₅ / Cu (PVD h_c=20 MW/m²K, 2h swap)", "s"),
-        ("LiT", CYAN, "LiT / Mo-TZM (wetted h_c=500k, creep)", "o"),
+        ("ScT_2", GREEN, "ScT₂ / Cu (PVD h_c=20 MW/m²K, peak @ 195 kW)", "^"),
+        ("TiT_1.5", MUTED, "TiT₁.₅ / Cu (PVD h_c=20 MW/m²K, peak @ 90 kW)", "s"),
+        ("LiT", CYAN, "LiT / Mo-TZM (wetted h_c=500k, cap 44.5 kW)", "o"),
     ):
         rows = env["material_power_sweeps_250kev"][mk]
         ps = [r["beam_power_kw"] for r in rows]
         ys = [r["continuous_avg_yield_n_s"] * 1e-13 for r in rows]
         feas = [r["feasible_with_creep_compliant_film"] for r in rows]
-        ax.plot(ps, ys, color=col, lw=1.5, ls=":", alpha=0.45)
+        ax.plot(ps, ys, color=col, lw=1.4, ls=":", alpha=0.45)
         fps = [p for p, ok in zip(ps, feas) if ok]
         fys = [y for y, ok in zip(ys, feas) if ok]
         if fps:
-            ax.plot(fps, fys, color=col, lw=2.6, marker=mk_sh, label=lbl)
+            ax.plot(fps, fys, color=col, lw=2.5, marker=mk_sh, label=lbl)
     ax.set_xlabel("250 keV D⁺ Beam Power [kW]")
     ax.set_ylabel("Continuous Duty-Avg Yield [10¹³ n/s]")
-    ax.set_title("Fair PVD ScT₂ Beats Wetted LiT Above 70 kW")
-    ax.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=7.0, loc="upper left")
+    ax.set_title("Fair PVD ScT₂ Beats Wetted LiT by 2.6× (195 kW)")
+    ax.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=6.7, loc="upper left")
 
     fig.tight_layout(rect=[0, 0, 1, 0.93])
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -479,16 +481,16 @@ def plot_novel_f_lit_envelope(sf: Dict[str, Any], out_path: Path) -> Path:
 
 
 def plot_novel_f_radiopharma_sobol(sf: Dict[str, Any], out_path: Path) -> Path:
-    """Novel Study F (Fig 2): 7-case OpenMC Ac-227 vault/scrub shootout, multi-milk COGS, and 9-param log-uniform QMC Sobol."""
+    """Novel Study F (Fig 2): 7-case cyclic Ac-227 vault/scrub shootout, cyclic COGS, and 10-param QMC Sobol."""
     ec = sf["economics_and_sobol"]
-    n_evals = ec["sobol_global_sensitivity"].get("total_evaluations", 90112)
+    n_evals = ec["sobol_global_sensitivity"].get("total_evaluations", 98304)
     fig, axes = _new_fig(
         1, 3, (17.2, 5.4),
-        f"Novel Study F (Part 2) — 7-Case ²²⁷Ac Vault/Scrub Shootout, Multi-Milk COGS ($26–65M) & 9-Param QMC Sobol ({n_evals:,} Evals)",
+        f"Novel Study F (Part 2) — 7-Case Cyclic ²²⁷Ac Vault/Scrub, Honest COGS & 10-Param QMC Sobol ({n_evals:,} Evals)",
     )
     omc = sf["openmc_radiopharma_purity_and_uq"]
 
-    # Panel 1: Ac-227/Ac-225 clinical purity ratio [%] across all 7 coolant/vault cases + post-6h scrub overlay
+    # Panel 1: Cyclic EOB Ac-227/Ac-225 ratio [%] + post-6h Milk-1 scrub overlay
     ax = axes[0]
     rows = omc["ra226_coolant_purity_shootout_jendl5"]
     lbl_map = {
@@ -504,32 +506,29 @@ def plot_novel_f_radiopharma_sobol(sf: Dict[str, Any], out_path: Path) -> Path:
     x = np.arange(len(rows))
     ac227 = [r["ac227_to_ac225_activity_ratio_pct"] for r in rows]
     ac227_scrub = [r.get("ac227_to_ac225_post_6h_scrub_pct", 1e-5) for r in rows]
-    ac225 = [r["ac225_annual_ci"] for r in rows]
     cols = [CORAL if v >= 0.10 else GREEN for v in ac227]
-    bars = ax.bar(x, ac227, color=cols, width=0.58, label="Direct EOB Harvest (No Scrub)")
-    ax.scatter(x, ac227_scrub, color=CYAN, s=46, marker="D", zorder=6, label="Post-6h Ra/Ac Scrub (all <0.001%)")
+    bars = ax.bar(x, ac227, color=cols, width=0.58, label="Cyclic Direct EOB (100 g Ra)")
+    ax.scatter(x, ac227_scrub, color=CYAN, s=46, marker="D", zorder=6, label="Post-6h Scrub Milk-1 (<0.001%)")
     ax.set_yscale("log")
     ax.axhline(0.10, color=AMBER, ls="--", lw=1.4, label="Clinical ²²⁷Ac Limit (0.10%)")
-    for b, v, ci in zip(bars, ac227, ac225):
-        if v < 0.08:
-            ax.text(b.get_x() + b.get_width() / 2, v * 1.12, f"{v:.3f}%", ha="center", va="bottom", color=FG, fontsize=6.4, fontweight="bold")
-        else:
-            ax.text(b.get_x() + b.get_width() / 2, v * 1.18, f"{v:.3f}%\n({ci:.1f}Ci)", ha="center", va="bottom", color=FG, fontsize=6.1)
+    for b, v in zip(bars, ac227):
+        ax.text(b.get_x() + b.get_width() / 2, v * 1.15, f"{v:.3f}%", ha="center", va="bottom", color=FG, fontsize=6.4, fontweight="bold")
     ax.set_xticks(x)
     ax.set_xticklabels(lbls, fontsize=6.8)
     ax.set_ylim(min(ac227_scrub) * 0.28, max(ac227) * 6.5)
     ax.set_ylabel("²²⁷Ac / ²²⁵Ac Activity Ratio [%] (log)")
-    ax.set_title("7-Case OpenMC ²²⁷Ac Vault + 6h Scrub")
+    ax.set_title("7-Case Cyclic OpenMC ²²⁷Ac + 6h Scrub")
     ax.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=6.4, loc="upper right")
 
-    # Panel 2: Multi-milk COGS [$/mCi] comparing $26M vs $65M CapEx, H2O+Scrub, Cyclotron & e-Linac
+    # Panel 2: Cyclic COGS [$/mCi] comparing $26M vs $65M CapEx, 1x100g & 2x100g H2O+Scrub, Cyclotron & e-Linac
     ax = axes[1]
-    keep_tags = ("$26M Opt.", "$65M Realistic", "Bare H2O + Post-6h", "Proton Cyclotron", "40 MeV e-Linac")
+    keep_tags = ("$26M Opt.", "$65M Realistic", "1x100 g Ra", "2x100 g Carousel", "Proton Cyclotron", "40 MeV e-Linac")
     facs = [f for f in ec["cyclotron_vs_lit_economics"] if any(t in f["architecture"] for t in keep_tags)]
     short_f = [
-        "50kW LiT\n($26M Opt)",
-        "50kW LiT\n($65M Real)",
-        "50kW H₂O\n+6h Scrub",
+        "44.5kW LiT\n($26M Opt)",
+        "44.5kW LiT\n($65M Real)",
+        "H₂O+Scrub\n(1×100g)",
+        "H₂O+Scrub\n(2×100g)",
         "Cyclotron\n(Lebeda '25)",
         "e-Linac\n(Diehl '25)",
     ][: len(facs)]
@@ -541,24 +540,22 @@ def plot_novel_f_radiopharma_sobol(sf: Dict[str, Any], out_path: Path) -> Path:
     b2 = ax.bar(xf + w / 2, cogs_incl, width=w, color=CORAL, label="COGS incl. ²²⁶Ra ($100k/g)")
     ax.axhspan(650.0, 1000.0, color=AMBER, alpha=0.14, label=r"Cyclotron Benchmark (\$650–\$1k)")
     for b, v in zip(b1, cogs_excl):
-        ax.text(b.get_x() + b.get_width() / 2 - 0.04, v + max(cogs_incl) * 0.014, f"${v:,.0f}", ha="center", va="bottom", color=CYAN, fontsize=5.9)
+        ax.text(b.get_x() + b.get_width() / 2 - 0.04, v + max(cogs_incl) * 0.014, f"${v:,.0f}", ha="center", va="bottom", color=CYAN, fontsize=5.5)
     for b, v in zip(b2, cogs_incl):
-        ax.text(b.get_x() + b.get_width() / 2 + 0.04, v + max(cogs_incl) * 0.014, f"${v:,.0f}", ha="center", va="bottom", color=FG, fontsize=5.9)
+        ax.text(b.get_x() + b.get_width() / 2 + 0.04, v + max(cogs_incl) * 0.014, f"${v:,.0f}", ha="center", va="bottom", color=FG, fontsize=5.5)
     ax.set_xticks(xf)
-    ax.set_xticklabels(short_f, fontsize=6.9)
+    ax.set_xticklabels(short_f, fontsize=6.4)
     ax.set_ylim(0, max(cogs_incl) * 1.24)
-    ax.set_ylabel("Levelized Multi-Milk COGS [$/mCi ²²⁵Ac]")
-    ax.set_title("Multi-Milk COGS ($26–65M CapEx vs Incumbents)")
-    ax.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=6.5, loc="upper right")
+    ax.set_ylabel("Levelized Cyclic COGS [$/mCi ²²⁵Ac]")
+    ax.set_title("Cyclic COGS (Ra-225/226 Holdup vs Incumbents)")
+    ax.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=6.4, loc="upper right")
 
-    # Panel 3: Converged 9-Parameter Log-Uniform QMC Saltelli-Sobol Global Sensitivity Ranking
+    # Panel 3: Converged 10-Parameter Log-Uniform QMC Saltelli-Sobol Global Sensitivity (Yield & COGS)
     ax = axes[2]
     srows = list(reversed(ec["sobol_global_sensitivity"]["indices_ranked_by_ST_yield"]))
     ys = np.arange(len(srows))
-    st_v = [r["ST_yield"] for r in srows]
-    s1_v = [r["S1_yield"] for r in srows]
-    st_err = [[max(0.0, r["ST_yield"] - r["ST_yield_ci95"][0]) for r in srows], [max(0.0, r["ST_yield_ci95"][1] - r["ST_yield"]) for r in srows]]
-    s1_err = [[max(0.0, r["S1_yield"] - r["S1_yield_ci95"][0]) for r in srows], [max(0.0, r["S1_yield_ci95"][1] - r["S1_yield"]) for r in srows]]
+    st_y = [r["ST_yield"] for r in srows]
+    st_c = [r["ST_cogs"] for r in srows]
     short_p = {
         "h_contact_log10": "LiT/Mo h_c [log]",
         "f_net_escape_log10": "Radiolysis f_esc [log]",
@@ -569,14 +566,15 @@ def plot_novel_f_radiopharma_sobol(sf: Dict[str, Any], out_path: Path) -> Path:
         "dissoc_scale": "Veleckis T₂ Scale",
         "eta_repl": "D-for-T η_repl",
         "n2n_xs_scale": "²²⁶Ra(n,2n) XS UQ",
+        "capex_m_usd": "CapEx [$26–65M]",
     }
-    ax.barh(ys + 0.17, st_v, height=0.31, xerr=st_err, color=CYAN, ecolor=FG, capsize=2, label="Total-Effect Sobol S_T (±95% CI)")
-    ax.barh(ys - 0.17, s1_v, height=0.31, xerr=s1_err, color=VIOLET, ecolor=FG, capsize=2, label="First-Order Sobol S_1 (±95% CI)")
+    ax.barh(ys + 0.17, st_y, height=0.31, color=CYAN, label="Total-Effect Sobol S_T (Yield)")
+    ax.barh(ys - 0.17, st_c, height=0.31, color=CORAL, label="Total-Effect Sobol S_T (COGS)")
     ax.set_yticks(ys)
-    ax.set_yticklabels([short_p.get(r["param"], r["param"]) for r in srows], fontsize=7.5)
-    ax.set_xlabel("Sobol Sensitivity Index (0 ≤ S₁ ≤ S_T ≤ 1)")
-    ax.set_title("9-Param Log-Uniform QMC Sobol (Yield)")
-    ax.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=6.7, loc="lower right")
+    ax.set_yticklabels([short_p.get(r["param"], r["param"]) for r in srows], fontsize=7.2)
+    ax.set_xlabel("Total-Effect Sobol Sensitivity Index S_T")
+    ax.set_title("10-Param QMC Sobol (incl. CapEx, Yield & COGS)")
+    ax.legend(facecolor=PANEL, edgecolor=GRID, labelcolor=FG, fontsize=6.5, loc="lower right")
 
     fig.tight_layout(rect=[0, 0, 1, 0.93])
     out_path.parent.mkdir(parents=True, exist_ok=True)

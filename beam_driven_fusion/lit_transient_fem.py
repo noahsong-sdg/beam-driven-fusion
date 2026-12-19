@@ -60,8 +60,8 @@ def _build_graded_composite_mesh(
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Return `(z_centers, dz)` for a graded composite mesh [0, h_film + h_sub]."""
     dz_film = np.full(n_film, h_film_m / n_film, dtype=np.float64)
-    # Geometrically graded substrate cells starting near 0.5 um at the film interface
-    dz0 = min(max(0.5e-6, 2.0 * (h_film_m / n_film)), h_sub_m / n_sub)
+    # Geometrically graded substrate cells scaling strictly as 2*(h_film/n_film) (exact r=2 refinement!)
+    dz0 = min(2.0 * (h_film_m / n_film), h_sub_m / n_sub)
     # Solve geometric growth ratio r: dz0 * (r^n_sub - 1) / (r - 1) = h_sub_m
     lo, hi = 1.0001, 1.35
     for _ in range(50):
@@ -95,7 +95,10 @@ def _build_bragg_q_vol(
     q_vol = np.zeros(n_tot, dtype=np.float64)
     z_f_um = z_centers[:n_film] * 1.0e6
     if bca_z_um is not None and bca_elec_dose is not None and len(bca_z_um) >= 4:
-        prof = np.interp(z_f_um, np.asarray(bca_z_um, dtype=np.float64), np.asarray(bca_elec_dose, dtype=np.float64), left=0.0, right=0.0)
+        z_arr = np.asarray(bca_z_um, dtype=np.float64)
+        ed_arr = np.asarray(bca_elec_dose, dtype=np.float64)
+        # Preserve non-zero surface stopping power at z=0 (avoid artificial left=0 drop below first bin center!)
+        prof = np.interp(z_f_um, z_arr, ed_arr, left=float(ed_arr[0]), right=0.0)
         prof = np.maximum(prof, 0.0)
     else:
         # Smooth analytical Bragg-like profile if BCA arrays not passed
@@ -203,13 +206,15 @@ def solve_composite_transient_pde(
     q_vol_spot = _build_bragg_q_vol(z_c, dz, n_film, q_spot_w_m2, bca_z_um, bca_elec_dose, rp_um, strag_um)
     q_vol_orbit = q_vol_spot * (q_orbit_w_m2 / max(q_spot_w_m2, 1e-12))
 
-    # 1. Exact nonlinear steady-state orbit-averaged profile T_bulk(z) via fixed-point iteration
+    # 1. Exact nonlinear steady-state orbit-averaged profile T_bulk(z) via fixed-point iteration (incl. radiation)
     t_bulk = np.full(n, t_coolant_c + 20.0, dtype=np.float64)
     for _ in range(15):
         k_cur = _k_composite(t_bulk, n_film, material_key, k_lit_300k, dpa_mid_cycle, k_sub)
         lo, di, up = _assemble_conduction_tridiag(k_cur, dz, n_film, h_contact_w_m2k, h_coolant_w_m2k)
         g_back = 1.0 / (0.5 * dz[-1] / k_cur[-1] + 1.0 / max(h_coolant_w_m2k, 1.0))
+        q_rad_ss = 0.35 * SIGMA_SB * (max(t_bulk[0] + 273.15, 273.15) ** 4 - 300.0**4)
         rhs = -(q_vol_orbit * dz)
+        rhs[0] += q_rad_ss
         rhs[-1] -= g_back * t_coolant_c
         ab = np.zeros((3, n), dtype=np.float64)
         ab[0, 1:] = up[:-1]
@@ -226,10 +231,9 @@ def solve_composite_transient_pde(
     t_sub_top_bulk_c = float(t_bulk[n_film])
     k_film_bulk = float(np.mean(k_bulk[:n_film]))
 
-    # 2. Exact Crank-Nicolson transient pulse across [0, tau_dwell_s] with excess flux (q_spot - q_orbit)
-    #    and nonlinear k(T(z,t), dpa) updated at every timestep (2-iteration predictor-corrector per step!)
+    # 2. Exact Crank-Nicolson transient pulse across [0, tau_dwell_s]
+    #    with nonlinear k(T(z,t), dpa) updated at every timestep (2-iteration predictor-corrector per step!)
     dt = tau_dwell_s / n_time_dwell
-    q_pulse_excess = (q_vol_spot - q_vol_orbit) * dz  # [W/m^2] per cell
     t_cur = t_bulk.copy()
     k_min_seen = k_film_bulk
     e_cool_out_j_m2 = 0.0
@@ -325,21 +329,36 @@ def solve_composite_transient_pde(
 
 
 def run_gci_convergence_verification(**kwargs) -> Dict[str, Any]:
-    """Formal Richardson / Grid Convergence Index (GCI, Roache 1994) verification over 3 asymptotic meshes & timesteps."""
+    """Formal Richardson / Grid Convergence Index (GCI, Roache 1994 / ASME V&V 20) over 3 r=2 meshes & timesteps."""
     r_coarse = solve_composite_transient_pde(n_film=32, n_sub=64, n_time_dwell=60, **kwargs)
     r_med = solve_composite_transient_pde(n_film=64, n_sub=128, n_time_dwell=120, **kwargs)
     r_fine = solve_composite_transient_pde(n_film=128, n_sub=256, n_time_dwell=240, **kwargs)
 
     f1, f2, f3 = r_fine.t_peak_c, r_med.t_peak_c, r_coarse.t_peak_c
-    eps21 = abs(f2 - f1)
-    eps32 = abs(f3 - f2)
-    p_obs = math.log(max(eps32, 1e-12) / max(eps21, 1e-12)) / math.log(2.0) if eps21 > 1e-12 else 2.0
-    p_eff = max(1.0, min(p_obs, 2.5))
-    gci_fine_pct = 1.25 * (eps21 / max(abs(f1), 1e-12)) / (2.0**p_eff - 1.0) * 100.0
+    d21 = f1 - f2
+    d32 = f2 - f3
+    ratio_r = (d21 / d32) if abs(d32) > 1e-12 else 0.0
+    eps21 = abs(d21)
+    eps32 = abs(d32)
+    if 0.0 < ratio_r < 1.0:
+        regime = "monotonic"
+        p_obs = math.log(eps32 / max(eps21, 1e-12)) / math.log(2.0)
+        p_eff = max(1.0, min(p_obs, 2.5))
+        fs = 1.25
+        gci_fine_pct = fs * (eps21 / max(abs(f1), 1e-12)) / (2.0**p_eff - 1.0) * 100.0
+    else:
+        regime = "oscillatory" if ratio_r < 0.0 else "non_asymptotic"
+        p_obs = math.log(max(eps32, 1e-12) / max(eps21, 1e-12)) / math.log(2.0) if eps21 > 1e-12 else 2.0
+        # Conservative ASME V&V 20 Fs=3.0 error bound when convergence is oscillatory
+        fs = 3.0
+        gci_fine_pct = fs * (max(eps21, 0.5 * abs(f1 - f3)) / max(abs(f1), 1e-12)) * 100.0
     return {
         "coarse_n32_nt60_t_peak_c": f3,
         "medium_n64_nt120_t_peak_c": f2,
         "fine_n128_nt240_t_peak_c": f1,
+        "convergence_ratio_R": ratio_r,
+        "convergence_regime": regime,
+        "safety_factor_Fs": fs,
         "observed_order_p": p_obs,
         "gci_fine_pct": gci_fine_pct,
         "fine_energy_balance_rel_err": r_fine.energy_balance_rel_err,

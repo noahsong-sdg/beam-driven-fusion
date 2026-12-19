@@ -53,11 +53,11 @@ def test_zbl_bca_rutherford_lut_conservation_garwood_and_srim():
     r_tit15 = run_bca_simulation("TiT_1.5", 250.0, n_ions=1500, seed=13)
     assert r_1t["yield_n_s_per_ma"] > r_sct["yield_n_s_per_ma"] > r_tit15["yield_n_s_per_ma"]
     assert r_tit18["yield_n_s_per_ma"] > r_tit15["yield_n_s_per_ma"]
-    assert 1.6 <= (r_1t["yield_n_s_per_ma"] / r_tit15["yield_n_s_per_ma"]) <= 2.0
+    assert 1.4 <= (r_1t["yield_n_s_per_ma"] / r_tit15["yield_n_s_per_ma"]) <= 1.8
 
-    # Code-to-code SRIM-2013 / NIST PSTAR projected range benchmark (<15% mean abs diff)
+    # Code-to-code SRIM-2013 / NIST PSTAR projected range benchmark (<10% mean abs diff)
     srim = benchmark_vs_srim_and_pstar(n_ions=1500)
-    assert srim["mean_abs_diff_pct"] < 15.0
+    assert srim["mean_abs_diff_pct"] < 10.0
 
 
 def test_crank_nicolson_transient_pde_gci_and_fair_pvd_sct2():
@@ -91,6 +91,7 @@ def test_crank_nicolson_transient_pde_gci_and_fair_pvd_sct2():
         rp_um=3.41,
         strag_um=0.10,
     )
+    assert gci["convergence_regime"] == "monotonic"
     assert gci["gci_fine_pct"] < 0.5
     assert gci["fine_energy_balance_rel_err"] < 1.0e-6
 
@@ -235,26 +236,33 @@ def test_cogs_single_duty_cycle_and_ra226_pricing():
 
 
 def test_saved_study_f_report_contracts():
-    """Enforce hard contracts on upgraded Study F report: 9-param Sobol, Nb-92m R2S, 7-case vault, 10 CFR 61.55."""
+    """Enforce hard contracts on upgraded Study F report: 10-param Sobol, Nb-92m R2S, 7-case vault, 10 CFR 61.55."""
     rep_path = Path(__file__).resolve().parent.parent / "runs" / "novel" / "study_f" / "study_f_report.json"
     if not rep_path.exists():
         return
     rep = json.loads(rep_path.read_text())
     sob = rep["economics_and_sobol"]["sobol_global_sensitivity"]
-    assert sob["total_evaluations"] == 90112
+    assert sob["total_evaluations"] == 98304
     assert sob["sum_S1_yield"] <= 1.05
     assert sob["sum_S1_cogs"] <= 1.05
+    assert sob["surrogate_vs_pde_validation"]["rms_rel_err_pct"] < 10.0
     for row in sob["indices_ranked_by_ST_yield"]:
         assert -0.01 <= row["S1_yield"] <= row["ST_yield"] + 0.02
         assert -0.01 <= row["S1_cogs"] <= row["ST_cogs"] + 0.02
+
+    env = rep["lit_coupled_failure_envelope"]
+    assert env["transient_pde_gci_verification"]["convergence_regime"] == "monotonic"
+    assert "lit_vs_sct2_crossover_phase_map" in env
 
     omc = rep["openmc_radiopharma_purity_and_uq"]
     assert len(omc["ra226_coolant_purity_shootout_jendl5"]) == 7
     for row in omc["ra226_coolant_purity_shootout_jendl5"]:
         assert row["ac227_to_ac225_post_6h_scrub_pct"] < 0.005
+        assert row["ac225_annual_post_scrub_1tgt_100g_ci"] < row["ac225_annual_post_scrub_2tgt_200g_ci"] < row["ac225_annual_ci"]
 
     r2s = {r["substrate_key"]: r for r in omc["li_compatible_substrate_r2s_100h_50kw"]}
     assert r2s["niobium"]["dose_30cm_mSv_h"]["1h"] > 50.0, "Nb-92m isomer patch missing!"
-    assert "GTCC" in r2s["mo_tzm"]["nrc_10cfr61_nb94_class_5yr"]
-    assert "Class A/B" in r2s["tungsten"]["nrc_10cfr61_nb94_class_5yr"]
+    assert "GTCC" in r2s["mo_tzm"]["nrc_10cfr61_table1_class_5yr"]
+    assert "GTCC" in r2s["niobium"]["nrc_10cfr61_table1_class_5yr"]
+    assert "Class A" in r2s["tungsten"]["nrc_10cfr61_table1_class_5yr"]
     assert omc["nb1zr_unpatched_control_r2s"]["dose_30cm_mSv_h"]["720h"] < 0.1

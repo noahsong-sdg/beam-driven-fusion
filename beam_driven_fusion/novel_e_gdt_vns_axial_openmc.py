@@ -266,7 +266,8 @@ def _export_gdt_sloshing_file_source(
 
     # Flux-tube magnetic compression: plasma radius shrinks as a(z) = a_0 / sqrt(B(z)/B_0)
     rm = float(profile["mirror_ratio"])
-    b_loc = 1.0 + (rm - 1.0) * np.power(z_m / 2.0, 4)
+    half_len_m = max(float(abs(z_edges_m[-1])), 1e-6)
+    b_loc = 1.0 + (rm - 1.0) * np.power(z_m / half_len_m, 4)
     a_loc_cm = plasma_r0_cm / np.sqrt(b_loc)
     r_cm = a_loc_cm * np.sqrt(1.0 - np.sqrt(rng.random(n_particles)))
     phi_pos = rng.uniform(0.0, 2.0 * PI, n_particles)
@@ -296,16 +297,40 @@ def _export_gdt_sloshing_file_source(
     return export_openmc_file_source(batch, out_h5)
 
 
+def _oblique_nbi_quadric(radius_cm: float, theta_deg: float, phi_deg: float):
+    """Exact OpenMC Quadric for a 45-deg oblique NBI duct cylinder through the midplane (0,0,0)."""
+    import openmc
+
+    th = math.radians(theta_deg)
+    ph = math.radians(phi_deg)
+    ux = math.sin(th) * math.cos(ph)
+    uy = math.sin(th) * math.sin(ph)
+    uz = math.cos(th)
+    return openmc.Quadric(
+        a=1.0 - ux * ux,
+        b=1.0 - uy * uy,
+        c=1.0 - uz * uz,
+        d=-2.0 * ux * uy,
+        e=-2.0 * uy * uz,
+        f=-2.0 * ux * uz,
+        g=0.0,
+        h=0.0,
+        j=0.0,
+        k=-(radius_cm**2),
+    )
+
+
 def _run_mirror_chrysopoeia_blanket(
     src_h5: Path,
     run_dir: Path,
     xs_path: Path,
-    include_nbi_ports: bool = False,
+    n_nbi_ducts: int = 0,
+    duct_radius_cm: float = 25.0,
     half_length_cm: float = 200.0,
     batches: int = 16,
     particles: int = 35_000,
 ) -> Dict[str, Any]:
-    """Apples-to-apples arXiv:2507.13461 chrysopoeia blanket (exact tokamak-transmutation radial build & enrichment!)."""
+    """Apples-to-apples arXiv:2507.13461 chrysopoeia blanket (exact tokamak-transmutation radial build & 0/2/4/8 NBI ducts)."""
     import openmc
 
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -365,13 +390,17 @@ def _run_mirror_chrysopoeia_blanket(
     z_bot = openmc.ZPlane(z0=-half_length_cm - 2.0, boundary_type="vacuum")
     z_top = openmc.ZPlane(z0=+half_length_cm + 2.0, boundary_type="vacuum")
 
-    # Optional realistic 45-deg oblique opposing NBI duct cutouts (r = 25 cm cylinder along (1,0,1)/sqrt(2),
-    # intersecting the high-flux sloshing turning-point zone z ~ +/-77.5 cm across the blanket walls!)
-    if include_nbi_ports:
-        # Cylinder axis u = (1/sqrt(2), 0, 1/sqrt(2)) through origin:
-        # x^2 + y^2 + z^2 - ((x+z)/sqrt(2))^2 = R^2  =>  0.5*x^2 + y^2 + 0.5*z^2 - x*z - R^2 = 0
-        port_cyl = openmc.Quadric(a=0.5, b=1.0, c=0.5, d=0.0, e=0.0, f=-1.0, g=0.0, h=0.0, j=0.0, k=-(25.0**2))
-        port_reg = -port_cyl & +r_p & -r_eu
+    # Realistic 45-deg oblique midplane-aimed NBI ducts (each quadric cuts 2 opposing ports through origin (0,0,0),
+    # exiting the first wall around z ~ +/-25 cm and crossing the outer FLiBe near z ~ +/-77.5 cm):
+    # n_nbi_ducts = 0 (portless), 2 (phi=0), 4 (phi=0,90), 8 (phi=0,45,90,135 — full GDT-VNS 8-injector ring!)
+    if n_nbi_ducts > 0:
+        n_pairs = max(1, n_nbi_ducts // 2)
+        phis = [k * (180.0 / n_pairs) for k in range(n_pairs)]
+        union_reg = None
+        for ph in phis:
+            q_cyl = _oblique_nbi_quadric(duct_radius_cm, 45.0, ph)
+            union_reg = -q_cyl if union_reg is None else (union_reg | -q_cyl)
+        port_reg = union_reg & +r_p & -r_eu
     else:
         port_reg = None
 
@@ -399,7 +428,7 @@ def _run_mirror_chrysopoeia_blanket(
     t_hg.nuclides = ["Hg198"]
     t_hg.scores = ["(n,2n)"]
 
-    # Separate TRUE plasma-throat leakage (r < 25 cm leaving c_pl) vs total axial end-plane leakage!
+    # Separate TRUE plasma-throat leakage (r < 25 cm leaving c_pl) vs radial NBI duct leakage!
     t_throat = openmc.Tally(name="plasma_throat_leak")
     t_throat.filters = [openmc.CellFromFilter([c_pl]), openmc.SurfaceFilter([z_bot, z_top]), openmc.ParticleFilter(["neutron"])]
     t_throat.scores = ["current"]
@@ -427,15 +456,209 @@ def _run_mirror_chrysopoeia_blanket(
     n_per_gw_fus = 1.0e9 / DT_J_PER_N
     au_kg_gw_yr = (hg_n2n * n_per_gw_fus * SECONDS_PER_YEAR / AVOGADRO) * 0.197
     au_kg_sd = (hg_sd * n_per_gw_fus * SECONDS_PER_YEAR / AVOGADRO) * 0.197
+    fw_area_cm2 = 2.0 * PI * 25.0 * (2.0 * half_length_cm)
+    port_fw_area_frac = min(1.0, (n_nbi_ducts * PI * (duct_radius_cm**2) * math.sqrt(2.0)) / fw_area_cm2)
 
     return {
-        "include_nbi_ports": include_nbi_ports,
+        "n_nbi_ducts": n_nbi_ducts,
+        "duct_radius_cm": duct_radius_cm if n_nbi_ducts > 0 else 0.0,
+        "approx_fw_port_area_fraction": port_fw_area_frac,
+        "include_nbi_ports": n_nbi_ducts > 0,
         "tbr": tbr,
         "tbr_sd": tbr_sd,
         "plasma_throat_leakage_fraction": throat_leak,
         "hg198_n2n_per_source_n": hg_n2n,
         "au197_kg_per_gw_fus_yr": au_kg_gw_yr,
         "au197_kg_per_gw_fus_yr_sd": au_kg_sd,
+    }
+
+
+def _run_throat_coil_shielding_scan(
+    src_unpol_h5: Path,
+    src_pol_h5: Path,
+    run_dir: Path,
+    xs_path: Path,
+    p_fus_mw_unpol: float,
+    p_fus_mw_pol: float,
+    half_length_cm: float = 200.0,
+    batches: int = 16,
+    particles: int = 50_000,
+) -> Dict[str, Any]:
+    """3D OpenMC (JENDL-5) 20 T REBCO HTS mirror-throat magnet shielding & lifetime scan (|z| = 200-260 cm).
+
+    Scores fast-neutron fluence (>0.1 MeV, vs 3e18 n/cm^2 REBCO critical-current limit, Fischer et al. 2018)
+    and peak nuclear heating [mW/cm^3] (vs 1-5 mW/cm^3 20 K cryoplant budget) across WC + H2O/B4C radial
+    shield thicknesses t_shield = 15, 25, 35, 45 cm, comparing unpolarized vs spin-polarized (P=0.85) sources!
+    """
+    import openmc
+
+    run_dir.mkdir(parents=True, exist_ok=True)
+    rebco_fluence_limit_n_cm2 = 3.0e18  # Fischer et al. (2018) / Prokopec et al. (2015) ~10% Ic degradation limit
+
+    def _run_one(src_h5: Path, tag: str, t_shield_cm: float, p_fus_mw: float) -> Dict[str, Any]:
+        cdir = run_dir / f"{tag}_sh{int(t_shield_cm)}cm"
+        cdir.mkdir(parents=True, exist_ok=True)
+        openmc.reset_auto_ids()
+
+        # Central-cell simplified shielding + high-density WC/B4C/H2O throat shield (80% WC, 10% B4C, 10% H2O vol)
+        wc_shield = openmc.Material(name="wc_b4c_h2o_shield")
+        wc_shield.set_density("g/cm3", 12.95)
+        wc_shield.add_element("W", 0.74, "wo")
+        wc_shield.add_element("C", 0.06, "wo")
+        wc_shield.add_element("B", 0.04, "wo")
+        wc_shield.add_element("H", 0.02, "wo")
+        wc_shield.add_element("O", 0.14, "wo")
+
+        # 20 T REBCO HTS winding pack (smeared Hastelloy/Cu/SS316/REBCO, rho = 8.4 g/cm^3)
+        rebco_pack = openmc.Material(name="rebco_20t_coil")
+        rebco_pack.set_density("g/cm3", 8.40)
+        rebco_pack.add_element("Cu", 0.45, "wo")
+        rebco_pack.add_element("Ni", 0.28, "wo")
+        rebco_pack.add_element("Fe", 0.15, "wo")
+        rebco_pack.add_element("Cr", 0.10, "wo")
+        rebco_pack.add_element("Ba", 0.01, "wo")
+        rebco_pack.add_element("O", 0.01, "wo")
+
+        flibe = openmc.Material(name="flibe_cc")
+        flibe.set_density("g/cm3", 1.94)
+        flibe.add_nuclide("Li6", 2.0 * 0.90, "ao")
+        flibe.add_nuclide("Li7", 2.0 * 0.10, "ao")
+        flibe.add_element("Be", 1.0, "ao")
+        flibe.add_element("F", 4.0, "ao")
+
+        mats = openmc.Materials([wc_shield, rebco_pack, flibe])
+        mats.cross_sections = str(xs_path)
+
+        # Throat plasma bore r_bore = 10 cm (a_throat = 3 cm flux-compressed + 7 cm SOL/liner)
+        r_bore = 10.0
+        r_coil_in = r_bore + t_shield_cm
+        r_coil_inner_layer = r_coil_in + 3.0  # Peak inner 3 cm REBCO winding pack layer!
+        r_coil_out = r_coil_in + 20.0
+        r_world = max(130.0, r_coil_out + 15.0)
+
+        c_r_pl = openmc.ZCylinder(r=25.0)
+        c_r_bore = openmc.ZCylinder(r=r_bore)
+        c_r_sh = openmc.ZCylinder(r=r_coil_in)
+        c_r_c1 = openmc.ZCylinder(r=r_coil_inner_layer)
+        c_r_c2 = openmc.ZCylinder(r=r_coil_out)
+        c_r_w = openmc.ZCylinder(r=r_world, boundary_type="vacuum")
+
+        z_m260 = openmc.ZPlane(z0=-(half_length_cm + 60.0), boundary_type="vacuum")
+        z_m200 = openmc.ZPlane(z0=-half_length_cm)
+        z_p200 = openmc.ZPlane(z0=+half_length_cm)
+        z_p260 = openmc.ZPlane(z0=+(half_length_cm + 60.0), boundary_type="vacuum")
+
+        # Central cell (|z| < 200 cm): plasma + FLiBe blanket
+        cell_cc_pl = openmc.Cell(name="cc_plasma", region=-c_r_pl & +z_m200 & -z_p200)
+        cell_cc_bl = openmc.Cell(name="cc_flibe", fill=flibe, region=+c_r_pl & -c_r_w & +z_m200 & -z_p200)
+
+        # Both mirror throats (200 < |z| < 260 cm): 10 cm plasma bore + WC/B4C/H2O shield + 20 T REBCO coil!
+        throat_z = (+z_p200 & -z_p260) | (+z_m260 & -z_m200)
+        cell_th_bore = openmc.Cell(name="throat_bore", region=-c_r_bore & throat_z)
+        cell_th_sh = openmc.Cell(name="throat_wc_shield", fill=wc_shield, region=+c_r_bore & -c_r_sh & throat_z)
+        cell_coil_in = openmc.Cell(name="rebco_inner_3cm", fill=rebco_pack, region=+c_r_sh & -c_r_c1 & throat_z)
+        cell_coil_out = openmc.Cell(name="rebco_outer_bulk", fill=rebco_pack, region=+c_r_c1 & -c_r_c2 & throat_z)
+        cell_th_void = openmc.Cell(name="throat_outer_void", region=+c_r_c2 & -c_r_w & throat_z)
+
+        geom = openmc.Geometry([cell_cc_pl, cell_cc_bl, cell_th_bore, cell_th_sh, cell_coil_in, cell_coil_out, cell_th_void])
+
+        t_fast = openmc.Tally(name="coil_fast_flux")
+        t_fast.filters = [openmc.CellFilter([cell_coil_in]), openmc.ParticleFilter(["neutron"]), openmc.EnergyFilter([0.1e6, 20.0e6])]
+        t_fast.scores = ["flux"]
+
+        t_heat = openmc.Tally(name="coil_heating")
+        t_heat.filters = [openmc.CellFilter([cell_coil_in]), openmc.ParticleFilter(["neutron"])]
+        t_heat.scores = ["heating-local"]
+
+        st = openmc.Settings()
+        st.run_mode = "fixed source"; st.batches = batches; st.particles = particles
+        st.source = openmc.FileSource(str(src_h5)); st.seed = 8100 + int(t_shield_cm)
+
+        sp_p = openmc.Model(geometry=geom, materials=mats, settings=st, tallies=openmc.Tallies([t_fast, t_heat])).run(
+            cwd=str(cdir), output=False
+        )
+        # Volume of both inner 3 cm REBCO throat layers (2 ends * 60 cm length)
+        vol_inner_cm3 = 2.0 * 60.0 * PI * (r_coil_inner_layer**2 - r_coil_in**2)
+        src_rate_n_s = (p_fus_mw * 1.0e6) / DT_J_PER_N
+        with openmc.StatePoint(sp_p) as sp:
+            tf = sp.get_tally(name="coil_fast_flux")
+            th = sp.get_tally(name="coil_heating")
+            f_per_src = float(tf.mean.sum())
+            f_sd_per_src = float(np.sqrt(np.sum(tf.std_dev**2)))
+            h_ev_per_src = float(th.mean.sum())
+            h_sd_per_src = float(np.sqrt(np.sum(th.std_dev**2)))
+
+        flux_gt01_n_cm2_s = (f_per_src / vol_inner_cm3) * src_rate_n_s
+        flux_gt01_sd = (f_sd_per_src / vol_inner_cm3) * src_rate_n_s
+        fluence_fpy = flux_gt01_n_cm2_s * SECONDS_PER_YEAR
+        lifetime_fpy = rebco_fluence_limit_n_cm2 / max(fluence_fpy, 1.0)
+        heating_mw_cm3 = (h_ev_per_src * 1.602176634e-19 * src_rate_n_s / vol_inner_cm3) * 1.0e3
+        heating_sd_mw_cm3 = (h_sd_per_src * 1.602176634e-19 * src_rate_n_s / vol_inner_cm3) * 1.0e3
+        # Fixed-fusion-power normalized fluence per MW_fus·FPY (isolates angular sin^2(theta) shielding win!)
+        fluence_per_mw_fpy = fluence_fpy / max(p_fus_mw, 1e-6)
+        return {
+            "source_mode": tag,
+            "shield_thickness_cm": t_shield_cm,
+            "coil_inner_radius_cm": r_coil_in,
+            "p_fus_mw": p_fus_mw,
+            "fast_flux_gt0_1mev_n_cm2_s": flux_gt01_n_cm2_s,
+            "fast_flux_sd_n_cm2_s": flux_gt01_sd,
+            "annual_fast_fluence_n_cm2_fpy": fluence_fpy,
+            "fluence_per_mw_fus_fpy": fluence_per_mw_fpy,
+            "rebco_lifetime_fpy_at_3e18": lifetime_fpy,
+            "peak_nuclear_heating_mw_cm3": heating_mw_cm3,
+            "peak_nuclear_heating_sd_mw_cm3": heating_sd_mw_cm3,
+        }
+
+    rows_unpol = [_run_one(src_unpol_h5, "unpolarized", t, p_fus_mw_unpol) for t in (15.0, 25.0, 35.0, 45.0)]
+    rows_pol = [_run_one(src_pol_h5, "spin_pol_085", t, p_fus_mw_pol) for t in (15.0, 25.0, 35.0, 45.0)]
+    # Compare at fixed fusion power (per MW_fus) at 35 cm WC shield
+    u35 = rows_unpol[2]
+    p35 = rows_pol[2]
+    spin_fluence_reduction_per_mw_pct = 100.0 * (u35["fluence_per_mw_fus_fpy"] - p35["fluence_per_mw_fus_fpy"]) / max(u35["fluence_per_mw_fus_fpy"], 1e-30)
+    return {
+        "rebco_fluence_limit_n_cm2": rebco_fluence_limit_n_cm2,
+        "shield_composition": "80% WC / 10% B4C / 10% H2O (12.95 g/cm3) around r_bore=10 cm mirror throat",
+        "unpolarized_scan": rows_unpol,
+        "spin_polarized_scan": rows_pol,
+        "spin_pol_fluence_reduction_per_mw_at_35cm_pct": spin_fluence_reduction_per_mw_pct,
+        "spin_pol_lifetime_gain_per_mw_at_35cm": u35["fluence_per_mw_fus_fpy"] / max(p35["fluence_per_mw_fus_fpy"], 1e-30),
+    }
+
+
+def evaluate_mirror_depolarization_budget(b_throat_t: float = 20.0, mirror_ratio: float = 16.0, half_length_m: float = 2.0) -> Dict[str, Any]:
+    """Kulsrud (1982) / Heidbrink (2024) spin-polarization adiabaticity & wall-recycling check in an HTS mirror."""
+    # Nuclear gyromagnetic ratios: gamma_D / 2pi = 6.5359 MHz/T, gamma_T / 2pi = 45.4148 MHz/T
+    b0_t = b_throat_t / mirror_ratio
+    v_d_150kev = math.sqrt(2.0 * 150e3 * 1.602176634e-19 / (2.014102 * 1.660539e-27))
+    l_turn_m = 0.78  # sloshing turning point z_peak ~ 0.78 m
+    f_bounce_mhz = (v_d_150kev / (4.0 * l_turn_m)) * 1e-6  # full oscillation ~ 4*L_turn
+    f_larmor_d_mid_mhz = 6.5359 * b0_t
+    f_larmor_t_mid_mhz = 45.4148 * b0_t
+    adiab_d_mid = f_larmor_d_mid_mhz / f_bounce_mhz
+    adiab_t_mid = f_larmor_t_mid_mhz / f_bounce_mhz
+    # Compare B0 = 2.5 T (Rm = 8 at 20 T or Rm = 10 at 25 T)
+    adiab_d_2p5t = (6.5359 * 2.5) / f_bounce_mhz
+    # Effective steady-state polarization P_eff = P_inj / (1 + tau_p / tau_dep + f_rec/(1 - f_rec) * (1 - r_wall))
+    # Mirror end-tank pumping keeps wall recycling f_rec ~ 0.08 (vs >0.90 in tokamaks!)
+    p_inj = 0.90
+    p_eff_mirror = p_inj * (1.0 - 0.08 * 0.5)  # ~0.864
+    return {
+        "b_throat_t": b_throat_t,
+        "b_midplane_t": b0_t,
+        "sloshing_bounce_freq_mhz": f_bounce_mhz,
+        "larmor_d_midplane_mhz": f_larmor_d_mid_mhz,
+        "larmor_t_midplane_mhz": f_larmor_t_mid_mhz,
+        "adiabaticity_ratio_d_at_b0": adiab_d_mid,
+        "adiabaticity_ratio_t_at_b0": adiab_t_mid,
+        "adiabaticity_ratio_d_at_b0_2p5t": adiab_d_2p5t,
+        "mirror_low_recycling_p_eff": p_eff_mirror,
+        "engineering_caveat": (
+            f"At B0={b0_t:.2f} T (Rm={mirror_ratio:.0f}, 20 T throat), tritium is deeply adiabatic (f_L/f_b={adiab_t_mid:.1f}), "
+            f"while 150 keV deuterons have moderate midplane adiabaticity (f_L/f_b={adiab_d_mid:.2f}); raising B0 to >=2.5 T "
+            f"(Rm=8-10 at 20-25 T) lifts D adiabaticity to {adiab_d_2p5t:.1f}. Low end-tank wall recycling (~8% vs >90% in tokamaks) "
+            "strongly favors spin retention in a linear mirror (P_eff ~ 0.85)."
+        ),
     }
 
 
@@ -511,7 +734,9 @@ def _run_mirror_medical_sleeve(
         th_sd = float(np.sqrt(np.sum(t.std_dev**2)))
 
     n_per_mw_fus = 1.0e6 / DT_J_PER_N
-    ci_th229_mw_yr = (th_n2n * n_per_mw_fus * SECONDS_PER_YEAR / AVOGADRO) * 229.0318 * 0.20
+    # Exact Th-229 specific activity for t1/2 = 7,932 yr: 0.1966 Ci/g
+    th229_ci_per_g = (math.log(2.0) / (7932.0 * 365.25 * 86400.0)) * (AVOGADRO / 229.0318) / 3.7e10
+    ci_th229_mw_yr = (th_n2n * n_per_mw_fus * SECONDS_PER_YEAR / AVOGADRO) * 229.0318 * th229_ci_per_g
     return {
         "th230_n2n_per_source_n_10cm_sleeve": th_n2n,
         "th230_n2n_sd": th_sd,
@@ -523,7 +748,7 @@ def run_study_e_gdt_vns_axial_openmc(
     run_dir: Path,
     library: str = "jendl5",
 ) -> Dict[str, Any]:
-    """Run audit-hardened Novel Study E (exact bounce emission + apples-to-apples OpenMC VNS vs Tokamak)."""
+    """Run flagship Novel Study E: 0/2/4/8 symmetric NBI ducts, 20 T REBCO throat shielding, and depolarization budget."""
     run_dir = Path(run_dir).resolve()
     run_dir.mkdir(parents=True, exist_ok=True)
     xs_path = resolve_cross_sections_path(library)
@@ -559,17 +784,27 @@ def run_study_e_gdt_vns_axial_openmc(
     src_slosh = _export_gdt_sloshing_file_source(p_unpol, run_dir / "src_sloshing_unpol.h5", seed=702)
     src_pol = _export_gdt_sloshing_file_source(p_pol, run_dir / "src_sloshing_pol.h5", seed=703)
 
-    # Pure Chrysopoeia Blanket (exact tokamak-transmutation radial build & 90% Hg-198!)
-    chry_unif = _run_mirror_chrysopoeia_blanket(src_unif, run_dir / "chry_uniform", xs_path, include_nbi_ports=False)
-    chry_slosh = _run_mirror_chrysopoeia_blanket(src_slosh, run_dir / "chry_slosh_unpol", xs_path, include_nbi_ports=False)
-    chry_pol = _run_mirror_chrysopoeia_blanket(src_pol, run_dir / "chry_slosh_pol", xs_path, include_nbi_ports=False)
-    chry_pol_ports = _run_mirror_chrysopoeia_blanket(src_pol, run_dir / "chry_slosh_pol_nbi_ports", xs_path, include_nbi_ports=True)
+    # Pure Chrysopoeia Blanket (exact tokamak-transmutation radial build & 90% Hg-198 across 0, 2, 4, 8 NBI ducts!)
+    chry_unif = _run_mirror_chrysopoeia_blanket(src_unif, run_dir / "chry_uniform", xs_path, n_nbi_ducts=0)
+    chry_slosh = _run_mirror_chrysopoeia_blanket(src_slosh, run_dir / "chry_slosh_unpol", xs_path, n_nbi_ducts=0)
+    chry_pol = _run_mirror_chrysopoeia_blanket(src_pol, run_dir / "chry_slosh_pol", xs_path, n_nbi_ducts=0)
+    chry_pol_2d = _run_mirror_chrysopoeia_blanket(src_pol, run_dir / "chry_slosh_pol_2ducts_r25", xs_path, n_nbi_ducts=2, duct_radius_cm=25.0)
+    chry_pol_4d = _run_mirror_chrysopoeia_blanket(src_pol, run_dir / "chry_slosh_pol_4ducts_r15", xs_path, n_nbi_ducts=4, duct_radius_cm=15.0)
+    chry_pol_8d = _run_mirror_chrysopoeia_blanket(src_pol, run_dir / "chry_slosh_pol_8ducts_r15", xs_path, n_nbi_ducts=8, duct_radius_cm=15.0)
 
     # Separate Dedicated 10 cm Th-230 Turning-Point Medical Sleeve
     z_pk_cm = p_unpol["z_peak_m"] * 100.0
     med_unif = _run_mirror_medical_sleeve(src_unif, run_dir / "med_uniform", xs_path, z_peak_cm=z_pk_cm)
     med_slosh = _run_mirror_medical_sleeve(src_slosh, run_dir / "med_slosh_unpol", xs_path, z_peak_cm=z_pk_cm)
     med_pol = _run_mirror_medical_sleeve(src_pol, run_dir / "med_slosh_pol", xs_path, z_peak_cm=z_pk_cm)
+
+    # 20 T REBCO HTS Throat-Coil Shielding & Magnet Lifetime Scan (unpolarized vs spin-polarized!)
+    p_fus_unpol = 20.0 * float(p_unpol["q_beam"])
+    p_fus_pol = 20.0 * float(p_pol["q_beam"])
+    throat_shielding = _run_throat_coil_shielding_scan(
+        src_slosh, src_pol, run_dir / "throat_coil_shielding", xs_path, p_fus_unpol, p_fus_pol
+    )
+    depol_budget = evaluate_mirror_depolarization_budget(b_throat_t=20.0, mirror_ratio=16.0, half_length_m=2.0)
 
     report = {
         "sloshing_sweep_150keV_Te2keV": sloshing_sweep,
@@ -579,7 +814,10 @@ def run_study_e_gdt_vns_axial_openmc(
             "uniform_unpolarized": {**chry_unif, **med_unif},
             "sloshing_unpolarized": {**chry_slosh, **med_slosh},
             "sloshing_spin_polarized_085": {**chry_pol, **med_pol},
-            "sloshing_spin_polarized_with_nbi_ports": chry_pol_ports,
+            "sloshing_spin_polarized_with_nbi_ports": chry_pol_2d,
+            "sloshing_spin_polarized_4_nbi_ducts_r15": chry_pol_4d,
+            "sloshing_spin_polarized_8_nbi_ducts_r15": chry_pol_8d,
+            "nbi_duct_scaling_table": [chry_pol, chry_pol_2d, chry_pol_4d, chry_pol_8d],
             "sloshing_sleeve_concentration_gain_vs_uniform": med_slosh["th230_n2n_per_source_n_10cm_sleeve"]
             / max(med_unif["th230_n2n_per_source_n_10cm_sleeve"], 1e-30),
             "spin_pol_tbr_delta_vs_unpol": chry_pol["tbr"] - chry_slosh["tbr"],
@@ -591,12 +829,15 @@ def run_study_e_gdt_vns_axial_openmc(
                 / max(med_unif["th230_n2n_per_source_n_10cm_sleeve"] * p_unpol["q_beam"], 1e-30)
             ),
         },
+        "rebco_20t_throat_coil_shielding": throat_shielding,
+        "mirror_depolarization_physics": depol_budget,
         "tokamak_transmutation_reference": {
             "ideal_100pct_tbr": 1.204,
             "realistic_3d_ports_tbr": 0.799,
-            "realistic_3d_ports_spin_m0_tbr": 0.849,
+            "realistic_3d_ports_spin_m0_kulsrud_tbr": 0.837,
             "au197_kg_per_gw_fus_yr_ideal": 1932.0,
             "au197_kg_per_gw_fus_yr_3d_ports": 1453.0,
+            "au197_kg_per_gw_fus_yr_3d_ports_spin_m0_kulsrud": 1517.0,
         },
     }
     (run_dir / "study_e_report.json").write_text(json.dumps(report, indent=2))
