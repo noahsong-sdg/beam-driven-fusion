@@ -193,9 +193,10 @@ double electronic_stopping_ev_ang2(double E_ev, int Z1, double m1_u, int Z2) {
 }
 
 // Smoothly vanishing Chu/Bohr straggling factor for Z1=1 using proton-equivalent velocity
+// (proton Bohr velocity v_0 corresponds to E_p = 24.802 keV, NOT deuteron 50 keV)
 double chu_straggling_factor(double E_kev, double m1_u, int Z2) {
     double E_p_eq_kev = std::max(E_kev, 0.0) * (M_P_U / m1_u);
-    double x = (E_p_eq_kev / 50.0) / std::max(Z2, 1);
+    double x = (E_p_eq_kev / 24.802) / std::max(Z2, 1);
     double u = 1.36 * std::sqrt(x);
     return u / std::sqrt(1.0 + u * u);
 }
@@ -344,7 +345,8 @@ struct PrimaryStopTable {
                 double n_s = n_tot_ang3 * sp.frac;
                 s_e += n_s * electronic_stopping_ev_ang2(E_ev, 1, M_D_U, sp.Z);
                 double chu = chu_straggling_factor(E_ev * 1e-3, M_D_U, sp.Z);
-                om2 += bohr_pref * n_s * sp.Z * chu * chu;
+                // chu = u / sqrt(1 + u^2) already represents variance ratio Omega^2 / Omega_B^2
+                om2 += bohr_pref * n_s * sp.Z * chu;
             }
             dedx_e[i] = s_e;
             omega2[i] = om2;
@@ -633,7 +635,9 @@ int main(int argc, char** argv) {
                 int refl_guard = 0;
                 int step_guard = 0;
                 while (p.E_ev > E_cutoff && step_guard++ < 600000) {
-                    // Exact lattice spacing L_step = L_mean EVERYWHERE (eliminates high-E Poisson bias)
+                    // Uniform [0, L_mean) first-collision depth randomization for primary ions entering z=0
+                    // (TRIM/SDTrimSP surface monolayer sampling); L_mean everywhere inside the bulk.
+                    double step_len = (step_guard == 1 && p.is_primary) ? (rng.u01() * L_mean) : L_mean;
                     double dEdx_e = 0.0;
                     double omega2_per_ang = 0.0;
                     double E_eff_pre = std::max(p.E_ev - acc_de_mean, 0.0);
@@ -654,8 +658,8 @@ int main(int argc, char** argv) {
                         }
                     }
 
-                    double dE_mean = std::min(dEdx_e * L_mean, E_eff_pre);
-                    double z_mid = p.z + 0.5 * p.uz * L_mean;
+                    double dE_mean = std::min(dEdx_e * step_len, E_eff_pre);
+                    double z_mid = p.z + 0.5 * p.uz * step_len;
                     double dE_elec = 0.0;
                     double delta_applied = 0.0;
                     bool did_flush = false;
@@ -667,28 +671,29 @@ int main(int argc, char** argv) {
                             if (bidx_s >= 0 && bidx_s < n_bins) out.bin_edep_elec_ev[bidx_s] += dE_mean;
                         }
                         acc_de_mean += dE_mean;
-                        acc_om2_l += omega2_per_ang * L_mean;
+                        acc_om2_l += omega2_per_ang * step_len;
                         bool flush = (acc_de_mean * acc_de_mean >= flush_k2 * acc_om2_l)
                                      || (p.E_ev - acc_de_mean <= E_cutoff)
-                                     || (p.z + p.uz * L_mean < 0.0)
-                                     || (p.z + p.uz * L_mean >= thick_ang);
+                                     || (p.z + p.uz * step_len < 0.0)
+                                     || (p.z + p.uz * step_len >= thick_ang);
                         if (flush) {
                             double sig_acc = std::sqrt(acc_om2_l);
                             double lim = 0.9 * acc_de_mean;
                             double delta = (lim > 0.0 && sig_acc > 0.0) ? std::clamp(sig_acc * rng.n01(), -lim, lim) : 0.0;
+                            double z_fl = 0.5 * (z_macro_start + p.z + p.uz * step_len);
+                            int bidx_f = (z_fl >= 0.0 && z_fl < z_max_ang) ? static_cast<int>(z_fl * inv_dz_bin) : -1;
+                            if (bidx_f >= 0 && bidx_f < n_bins && (out.bin_edep_elec_ev[bidx_f] + delta < 0.0)) {
+                                delta = -out.bin_edep_elec_ev[bidx_f];
+                            }
                             dE_elec = std::min(acc_de_mean + delta, p.E_ev);
                             delta_applied = dE_elec - acc_de_mean;
-                            double z_fl = 0.5 * (z_macro_start + p.z + p.uz * L_mean);
-                            if (z_fl >= 0.0 && z_fl < z_max_ang) {
-                                int bidx_f = static_cast<int>(z_fl * inv_dz_bin);
-                                if (bidx_f >= 0 && bidx_f < n_bins) {
-                                    out.bin_edep_elec_ev[bidx_f] = std::max(0.0, out.bin_edep_elec_ev[bidx_f] + delta_applied);
-                                }
+                            if (bidx_f >= 0 && bidx_f < n_bins) {
+                                out.bin_edep_elec_ev[bidx_f] += delta_applied;
                             }
                             acc_de_mean = 0.0;
                             acc_om2_l = 0.0;
                             flush_k2 = 25.0;
-                            z_macro_start = p.z + p.uz * L_mean;
+                            z_macro_start = p.z + p.uz * step_len;
                             did_flush = true;
                         }
                     } else {
@@ -706,16 +711,16 @@ int main(int argc, char** argv) {
                     if (p.is_primary && n_t_ang3 > 0.0 && z_mid >= dead_ang && z_mid <= thick_ang) {
                         double sig = prim_tbl.eval_dt_sig(E_mid);
                         if (sig > 0.0) {
-                            double dy = n_t_ang3 * sig * L_mean;
+                            double dy = n_t_ang3 * sig * step_len;
                             ion_dt_yield += dy;
                             int bidx = static_cast<int>(z_mid * inv_dz_bin);
                             if (bidx >= 0 && bidx < n_bins) out.bin_dt_yield[bidx] += dy;
                         }
                     }
 
-                    p.x += p.ux * L_mean;
-                    p.y += p.uy * L_mean;
-                    p.z += p.uz * L_mean;
+                    p.x += p.ux * step_len;
+                    p.y += p.uy * step_len;
+                    p.z += p.uz * step_len;
                     p.E_ev -= dE_elec;
                     out.total_edep_elec_ev += dE_elec;
                     (void)did_flush;
@@ -845,24 +850,23 @@ int main(int argc, char** argv) {
                     if (T_ev > tgt.E_disp_ev) {
                         out.total_vacancies += 1.0;
                         if (bidx >= 0 && bidx < n_bins) out.bin_vacancies[bidx] += 1.0;
-                        if (trace_cascades) {
-                            double E_rec = T_ev - tgt.E_bulk_ev;
-                            if (E_rec > 2.0) {
-                                // Credit bulk lattice binding energy to nuclear deposition
-                                out.total_edep_nuc_ev += tgt.E_bulk_ev;
-                                if (bidx >= 0 && bidx < n_bins) out.bin_edep_nuc_ev[bidx] += tgt.E_bulk_ev;
-                                // Recoil angle psi_lab = (pi - theta_cm)/2 -> cos(psi)=sin_half, sin(psi)=cos_half, azimuth phi+pi
-                                rotate_dir(rx, ry, rz, sin_half, cos_half, -cphi, -sphi);
-                                stack.push_back({p.x, p.y, p.z, rx, ry, rz, E_rec, tgt.Z, tgt.mass_u, tgt.Z_pow023, static_cast<int>(t_idx), false});
-                            } else {
-                                out.total_edep_nuc_ev += T_ev;
-                                if (bidx >= 0 && bidx < n_bins) out.bin_edep_nuc_ev[bidx] += T_ev;
-                            }
-                        } else {
-                            out.total_edep_nuc_ev += T_ev;
-                            if (bidx >= 0 && bidx < n_bins) out.bin_edep_nuc_ev[bidx] += T_ev;
+                    }
+                    // Gate recoil cascades on surface binding U_surf (NOT E_disp) so near-surface low-E
+                    // knock-ons (U_surf < T <= E_disp) properly contribute to sputtering cascades!
+                    double E_bind_rec = (T_ev > tgt.E_disp_ev) ? tgt.E_bulk_ev : 0.0;
+                    double E_rec = T_ev - E_bind_rec;
+                    if (trace_cascades && E_rec > std::max(tgt.U_surf_ev, 2.0)) {
+                        if (E_bind_rec > 0.0) {
+                            out.total_edep_nuc_ev += E_bind_rec;
+                            if (bidx >= 0 && bidx < n_bins) out.bin_edep_nuc_ev[bidx] += E_bind_rec;
                         }
+                        rotate_dir(rx, ry, rz, sin_half, cos_half, -cphi, -sphi);
+                        stack.push_back({p.x, p.y, p.z, rx, ry, rz, E_rec, tgt.Z, tgt.mass_u, tgt.Z_pow023, static_cast<int>(t_idx), false});
                     } else {
+                        out.total_edep_nuc_ev += T_ev;
+                        if (bidx >= 0 && bidx < n_bins) out.bin_edep_nuc_ev[bidx] += T_ev;
+                    }
+                    if (false) {
                         out.total_edep_nuc_ev += T_ev;
                         if (bidx >= 0 && bidx < n_bins) out.bin_edep_nuc_ev[bidx] += T_ev;
                     }

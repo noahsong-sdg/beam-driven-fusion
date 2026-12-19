@@ -727,7 +727,24 @@ def run_lit_coupled_failure_envelope(bca_bench: Dict[str, Any]) -> Dict[str, Any
         for tc in (250.0, 300.0, 350.0, 400.0, 450.0, 500.0, 550.0, 600.0, 688.0)
     ]
 
-    sct_50_t = [r["t_peak_c"] for r in material_sweeps["ScT_2"] if abs(r["beam_power_kw"] - 50.0) < 1.0][0]
+    sct_50_row = [r for r in material_sweeps["ScT_2"] if abs(r["beam_power_kw"] - 50.0) < 1.0][0]
+    sct_50_t = sct_50_row["t_peak_c"]
+    # Single-ring (no axial oscillation / rastering: A_ring = 2*pi*22cm*2.5cm = 345.6 cm^2) thermal sensitivity
+    pt_lit_ring = evaluate_lit_operating_point(
+        beam_power_kw=pmax_lit_wetted, h_contact_w_m2k=500_000.0, yield_per_ma=b_lit["yield_n_s_per_ma"],
+        rp_um=b_lit["mean_projected_range_um"], strag_um=b_lit["longitudinal_straggling_um"],
+        vacancies_per_ion=b_lit["vacancies_per_ion"], sputter_yield=b_lit["total_sputtering_yield"],
+        bca_z_um=b_lit.get("z_um"), bca_elec_dose=b_lit.get("elec_dose_kev_per_ion_per_um"),
+        swept_area_cm2=345.6,
+    )
+    pt_sct_50_ring = evaluate_lit_operating_point(
+        beam_power_kw=50.0, energy_kev=250.0, material_key="ScT_2", substrate_key="cu_ineligible", film_thickness_um=4.0,
+        h_contact_w_m2k=20.0e6, yield_per_ma=b_sct["yield_n_s_per_ma"],
+        rp_um=b_sct["mean_projected_range_um"], strag_um=b_sct["longitudinal_straggling_um"],
+        vacancies_per_ion=b_sct["vacancies_per_ion"], sputter_yield=b_sct["total_sputtering_yield"],
+        bca_z_um=b_sct.get("z_um"), bca_elec_dose=b_sct.get("elec_dose_kev_per_ion_per_um"),
+        swept_area_cm2=345.6,
+    )
     return {
         "transient_pde_gci_verification": gci_design,
         "veleckis_1979_thermochemistry_curve": veleckis_curve,
@@ -752,6 +769,7 @@ def run_lit_coupled_failure_envelope(bca_bench: Dict[str, Any]) -> Dict[str, Any
                 "on_target_tritium_g": pt_lit_wetted["on_target_tritium_g"],
                 "centrifuge_dt_load_g_per_day": pt_lit_wetted["centrifuge_dt_load_g_per_day"],
                 "substrate_centrifugal_hoop_kt2_mpa": pt_lit_wetted["substrate_centrifugal_hoop_kt2_mpa"],
+                "t_peak_unrastered_single_ring_345cm2_c": pt_lit_ring["t_peak_c"],
             },
             "LiT_engineered_drum_strict_brittle_20MPa": {
                 "max_power_kw": pmax_lit_brittle, "continuous_avg_yield_n_s": pt_lit_brittle["continuous_avg_yield_n_s"],
@@ -761,6 +779,7 @@ def run_lit_coupled_failure_envelope(bca_bench: Dict[str, Any]) -> Dict[str, Any
                 "thermal_ceiling_power_kw": pmax_sct2,
                 "thermal_ceiling_t_peak_c": pt_sct2_lim["t_peak_c"],
                 "optimal_cw_power_kw": pt_sct2_opt["beam_power_kw"],
+                "optimal_cw_beam_current_ma_at_250kev": 1000.0 * pt_sct2_opt["beam_power_kw"] / 250.0,
                 "max_power_kw": pt_sct2_opt["beam_power_kw"],
                 "continuous_avg_yield_n_s": pt_sct2_opt["continuous_avg_yield_n_s"],
                 "t_peak_c": pt_sct2_opt["t_peak_c"],
@@ -768,12 +787,15 @@ def run_lit_coupled_failure_envelope(bca_bench: Dict[str, Any]) -> Dict[str, Any
                 "duty_cycle": pt_sct2_opt["duty_cycle"],
                 "sigma_thermal_mpa": pt_sct2_opt["sigma_thermal_mpa"],
                 "t_peak_50kw_c": sct_50_t,
+                "realistic_200ma_50kw_yield_n_s": sct_50_row["continuous_avg_yield_n_s"],
+                "realistic_200ma_50kw_duty_cycle": sct_50_row["duty_cycle"],
+                "realistic_200ma_50kw_t_peak_unrastered_ring_c": pt_sct_50_ring["t_peak_c"],
                 "binding_note": (
-                    f"Fair PVD metallic h_c=20 MW/m2K on Cu: ScT2 runs at {sct_50_t:.1f} C @ 50 kW and peaks at "
-                    f"{pt_sct2_opt['continuous_avg_yield_n_s']:.2e} n/s continuous @ {pt_sct2_opt['beam_power_kw']:.1f} kW "
-                    f"({pt_sct2_opt['t_peak_c']:.1f} C, {100*pt_sct2_opt['duty_cycle']:.1f}% duty, 2h swap) — "
-                    f"beating wetted LiT ({pt_lit_wetted['continuous_avg_yield_n_s']:.2e} n/s @ {pmax_lit_wetted:.1f} kW) "
-                    "with zero molten Li, zero brittle shock, and zero plasma centrifuge."
+                    f"Fair PVD metallic h_c=20 MW/m2K on Cu: at a realistic RTNS-II-class 200 mA (50 kW @ 250 keV) DC beam cap, "
+                    f"ScT2 runs cool at {sct_50_t:.1f} C ({pt_sct_50_ring['t_peak_c']:.1f} C even unrastered!) and delivers "
+                    f"{sct_50_row['continuous_avg_yield_n_s']:.2e} n/s ({100*sct_50_row['duty_cycle']:.1f}% duty, 2h swap); "
+                    f"purely thermal optimal continuous yield peaks at {pt_sct2_opt['continuous_avg_yield_n_s']:.2e} n/s @ {pt_sct2_opt['beam_power_kw']:.1f} kW "
+                    f"(requiring {1000.0*pt_sct2_opt['beam_power_kw']/250.0:.0f} mA DC — multi-beam or RFQ required above 200 mA)."
                 ),
             },
             "TiT15_pvd_metallic_hc20M_remote_swap": {
@@ -862,11 +884,16 @@ def _bateman_ac225_ac227_from_rates(
     a_ac225_single_eob_ci = (lam_ac225 * n_ac225_single_eob) / T2_BQ_PER_CI
 
     # 1. Direct cyclic steady-state on ONE 100 g Ra-226 target (no scrub; immediate re-irradiation)
+    # Exact atom-conserving periodic Bateman including Ac-225 ingrowth during the t_turn = 1.76 d turnaround!
     t_cyc_dir = t_i + t_turn
     n_ra225_cyc_eob = n_ra225_single / max(1.0 - math.exp(-lam_ra225 * t_cyc_dir), 1e-12)
     n_ra225_carry_dir = n_ra225_cyc_eob * math.exp(-lam_ra225 * t_turn)
-    n_ac225_cyc_eob = n_ac225_single_eob + n_ra225_carry_dir * (lam_ra225 / (lam_ac225 - lam_ra225)) * (
-        math.exp(-lam_ra225 * t_i) - math.exp(-lam_ac225 * t_i)
+    f_grow_turn = (lam_ra225 / (lam_ac225 - lam_ra225)) * (math.exp(-lam_ra225 * t_turn) - math.exp(-lam_ac225 * t_turn))
+    n_ac225_turn_carry = n_ra225_cyc_eob * f_grow_turn * math.exp(-lam_ac225 * t_i)
+    n_ac225_cyc_eob = (
+        n_ac225_single_eob
+        + n_ra225_carry_dir * (lam_ra225 / (lam_ac225 - lam_ra225)) * (math.exp(-lam_ra225 * t_i) - math.exp(-lam_ac225 * t_i))
+        + n_ac225_turn_carry
     )
     a_ac225_cyc_eob_ci = (lam_ac225 * n_ac225_cyc_eob) / T2_BQ_PER_CI
 
@@ -883,11 +910,15 @@ def _bateman_ac225_ac227_from_rates(
     ratio_direct_eob_pct = 100.0 * a_ac227_cycle_ci / max(a_ac225_cyc_eob_ci, 1e-30)
 
     # 2. Post-6h Ra/Ac chemical scrub (single 100 g target vs 2-target 200 g carousel)
-    #    Each target experiences T_cyc_scrub = t_i + t_scrub + t_m = 20.25 d between irradiations!
-    t_cyc_scrub = t_i + t_scrub + t_m
-    n_ra225_scrub_eob = n_ra225_single / max(1.0 - math.exp(-lam_ra225 * t_cyc_scrub), 1e-12)
-    n_ra225_post_scrub = n_ra225_scrub_eob * math.exp(-lam_ra225 * t_scrub)
-    a_ac225_scrub_milk1_ci = (lam_ac225 * n_ra225_post_scrub * f_grow_10d) / T2_BQ_PER_CI
+    #    1-target cycle: T_cyc_1tgt = t_i + t_scrub + t_m + t_turn = 22.01 d
+    #    2-target carousel: beam runs every (t_i + t_turn) = 11.76 d, so each target cycles every 2*(t_i + t_turn) = 23.52 d!
+    t_cyc_scrub_1tgt = t_i + t_scrub + t_m + t_turn
+    t_cyc_scrub_2tgt = 2.0 * (t_i + t_turn)
+    n_ra225_scrub_eob_1tgt = n_ra225_single / max(1.0 - math.exp(-lam_ra225 * t_cyc_scrub_1tgt), 1e-12)
+    n_ra225_scrub_eob_2tgt = n_ra225_single / max(1.0 - math.exp(-lam_ra225 * t_cyc_scrub_2tgt), 1e-12)
+    a_ac225_scrub_milk1_1tgt_ci = (lam_ac225 * n_ra225_scrub_eob_1tgt * math.exp(-lam_ra225 * t_scrub) * f_grow_10d) / T2_BQ_PER_CI
+    a_ac225_scrub_milk1_2tgt_ci = (lam_ac225 * n_ra225_scrub_eob_2tgt * math.exp(-lam_ra225 * t_scrub) * f_grow_10d) / T2_BQ_PER_CI
+    a_ac225_scrub_milk1_ci = a_ac225_scrub_milk1_1tgt_ci
 
     # Residual Ac-227 in Milk-1: 0.1% Ac breakthrough of (Ac-227_eob + decayed Ra-227) + 100% of undecayed Ra-227 at 6 h
     ra227_decayed_6h = n_ra227_eob * (1.0 - math.exp(-lam_ra227 * t_scrub))
@@ -900,12 +931,12 @@ def _bateman_ac225_ac227_from_rates(
     a_ra224_eob_ci = (lam_ra224 * n_ra224_eob) / T2_BQ_PER_CI
 
     cycles_yr_direct = (365.25 * facility_availability) / (t_irrad_days + t_turnaround_days)
-    cycles_yr_scrub_1tgt = (365.25 * facility_availability) / (t_irrad_days + 0.25 + t_milk_days)
+    cycles_yr_scrub_1tgt = (365.25 * facility_availability) / (t_irrad_days + 0.25 + t_milk_days + t_turnaround_days)
     cycles_yr_scrub_2tgt = cycles_yr_direct  # 2 alternating 100 g targets (200 g Ra-226) keep beam on continuously
 
     ac225_yr_direct = a_ac225_cyc_eob_ci * cycles_yr_direct
-    ac225_yr_scrub_1tgt = a_ac225_scrub_milk1_ci * cycles_yr_scrub_1tgt
-    ac225_yr_scrub_2tgt = a_ac225_scrub_milk1_ci * cycles_yr_scrub_2tgt
+    ac225_yr_scrub_1tgt = a_ac225_scrub_milk1_1tgt_ci * cycles_yr_scrub_1tgt
+    ac225_yr_scrub_2tgt = a_ac225_scrub_milk1_2tgt_ci * cycles_yr_scrub_2tgt
     return {
         "ra225_eob_ci": a_ra225_single_ci,
         "ra224_eob_ci": a_ra224_eob_ci,
@@ -1231,7 +1262,7 @@ def run_openmc_radiopharma_purity_and_uq(
     chain_path = resolve_depletion_chain_path()
     raw_chain = openmc.deplete.Chain.from_xml(str(chain_path))
     patched_chain = openmc.deplete.Chain.from_xml(str(chain_path))
-    nb92m_patch_meta = _patch_nb92m_isomer_branching(patched_chain, f_nb93=0.342, f_mo92=0.448)
+    nb92m_patch_meta = _patch_nb92m_isomer_branching(patched_chain, f_nb93=0.3385, f_mo92=0.5368)
 
     e_p_dose, h_p_dose = openmc.data.dose_coefficients("photon", "AP")
     os.environ["OPENMC_CROSS_SECTIONS"] = str(xs_e8)
@@ -1403,13 +1434,25 @@ def run_openmc_radiopharma_purity_and_uq(
             return sof, cls
 
         sof_100h, cls_100h = _classify_10cfr61_table1(llw_100h_ci_m3)
-        sof_5yr, cls_5yr = _classify_10cfr61_table1(llw_5yr_ci_m3)
+        sof_5yr_disc, cls_5yr_disc = _classify_10cfr61_table1(llw_5yr_ci_m3)
+        # Honest rotating-drum 5-yr volumetric concentration: the 50-cm drum sweeps 1,500 cm^2
+        # (vs. stationary 113.1 cm^2 r=6 cm disc -> 13.26x larger irradiated area in thin-wall 14 MeV limit).
+        drum_area_dilution = (PI * 6.0**2) / 1500.0  # 0.075398
+        llw_5yr_drum_ci_m3 = {k: v * drum_area_dilution for k, v in llw_5yr_ci_m3.items()}
+        sof_5yr_drum, cls_5yr_drum = _classify_10cfr61_table1(llw_5yr_drum_ci_m3)
         return {
             "substrate_key": sk, "dose_30cm_mSv_h": doses, "dose_30cm_mSv_h_sd": doses_sd,
             "top_nuclides_1h_mbq": top_1h, "top_nuclides_30d_mbq": top_30d,
-            "llw_100h_ci_per_m3": llw_100h_ci_m3, "llw_5yr_depl_ci_per_m3": llw_5yr_ci_m3,
+            "llw_100h_ci_per_m3": llw_100h_ci_m3,
+            "llw_5yr_stationary_disc_ci_per_m3": llw_5yr_ci_m3,
+            "llw_5yr_rotating_drum_ci_per_m3": llw_5yr_drum_ci_m3,
             "nrc_10cfr61_table1_sof_100h": sof_100h, "nrc_10cfr61_table1_class_100h": cls_100h,
-            "nrc_10cfr61_table1_sof_5yr": sof_5yr, "nrc_10cfr61_table1_class_5yr": cls_5yr,
+            "nrc_10cfr61_table1_sof_5yr_rotating_drum": sof_5yr_drum,
+            "nrc_10cfr61_table1_class_5yr_rotating_drum": cls_5yr_drum,
+            "nrc_10cfr61_table1_sof_5yr_stationary_disc": sof_5yr_disc,
+            "nrc_10cfr61_table1_class_5yr_stationary_disc": cls_5yr_disc,
+            "nrc_10cfr61_table1_sof_5yr": sof_5yr_drum,
+            "nrc_10cfr61_table1_class_5yr": cls_5yr_drum,
         }
 
     substrate_r2s = [_run_substrate_r2s(sk, patched_chain) for sk in ("mo_tzm", "tungsten", "v4cr4ti", "niobium", "eurofer97")]

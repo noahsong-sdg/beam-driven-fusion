@@ -262,7 +262,9 @@ def test_saved_study_f_report_contracts():
 
     r2s = {r["substrate_key"]: r for r in omc["li_compatible_substrate_r2s_100h_50kw"]}
     assert r2s["niobium"]["dose_30cm_mSv_h"]["1h"] > 50.0, "Nb-92m isomer patch missing!"
-    assert "GTCC" in r2s["mo_tzm"]["nrc_10cfr61_table1_class_5yr"]
-    assert "GTCC" in r2s["niobium"]["nrc_10cfr61_table1_class_5yr"]
+    assert "Class C" in r2s["mo_tzm"]["nrc_10cfr61_table1_class_5yr"]
+    assert "Class C" in r2s["niobium"]["nrc_10cfr61_table1_class_5yr"]
+    assert "GTCC" in r2s["mo_tzm"]["nrc_10cfr61_table1_class_5yr_stationary_disc"]
+    assert "GTCC" in r2s["niobium"]["nrc_10cfr61_table1_class_5yr_stationary_disc"]
     assert "Class A" in r2s["tungsten"]["nrc_10cfr61_table1_class_5yr"]
     assert omc["nb1zr_unpatched_control_r2s"]["dose_30cm_mSv_h"]["720h"] < 0.1

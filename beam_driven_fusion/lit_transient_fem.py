@@ -294,14 +294,14 @@ def solve_composite_transient_pde(
     e_biax = (e_mod_pa / (1.0 - nu_f)) * 1.0e-6
     sigma_cte_bulk_mpa = e_biax * abs(alpha_f - alpha_sub) * dt_mismatch_bulk * creep_relief
 
-    # Transient pulse: mean film rise above substrate surface causes membrane CTE stress;
-    # deviation of T(z) from mean film T causes internal bending/gradient stress
+    # Transient pulse: cold bulk constrains the 1.5 mm substrate skin (delta_th ~ 100 um << 1.5 mm),
+    # so membrane flash stress and peak-gradient stress are in-phase co-directional biaxial compressive
+    # stresses and add linearly (NOT quadrature hypot!).
     t_film_peak = t_cur[:n_film]
     t_film_mean_rise = float(np.mean(t_film_peak - t_bulk[:n_film]))
-    dt_sub_rise = t_sub_top_peak_c - t_sub_top_bulk_c
-    sigma_cte_flash_mpa = e_biax * abs(alpha_f * t_film_mean_rise - alpha_sub * dt_sub_rise)
+    sigma_cte_flash_mpa = e_biax * abs(alpha_f * t_film_mean_rise)
     sigma_grad_flash_mpa = e_biax * alpha_f * float(np.max(np.abs(t_film_peak - np.mean(t_film_peak))))
-    sigma_cyclic_range_mpa = math.hypot(sigma_cte_flash_mpa, sigma_grad_flash_mpa)
+    sigma_cyclic_range_mpa = sigma_cte_flash_mpa + sigma_grad_flash_mpa
     sigma_total_peak_mpa = sigma_cte_bulk_mpa + sigma_cyclic_range_mpa
 
     return TransientThermalResult(
