@@ -1,8 +1,8 @@
 """Graded-Mesh Implicit Crank-Nicolson Transient Composite Thermo-Mechanical PDE Solver
 for Rotating Solid Tritide Targets (LiT, ScT2, TiT1.5).
 
-Replaces 0D/1D lumped-RC approximations with an exact 1D-in-depth / periodic-orbit transient
-finite-volume Crank-Nicolson PDE solve:
+Replaces 0D/1D lumped-RC approximations with a 1D-in-depth single-pass transient
+finite-volume Crank-Nicolson PDE solve (initialized from steady orbit-averaged bulk profile):
   - Graded mesh: N_film sub-micron cells across the tritide film + N_sub geometrically graded
     cells across the refractory/Cu substrate (smallest substrate cell ~0.5 um at the interface)
   - Exact harmonic-conductance interfacial thermal contact jump `h_contact` at z = h_film
@@ -289,18 +289,19 @@ def solve_composite_transient_pde(
     dt_flash_film_c = dt_flash_c - dt_flash_sub_c - dt_flash_contact_c
 
     # Depth-resolved biaxial thermoelastic stress in the film [MPa]
-    creep_relief = 1.0 / (1.0 + math.exp((t_surf_bulk_c - 280.0) / 35.0)) if material_key == "LiT" else 0.5
+    creep_relief = 1.0 / (1.0 + math.exp((t_surf_bulk_c - 280.0) / 35.0)) if material_key == "LiT" else 1.0
     dt_mismatch_bulk = max(t_surf_bulk_c - 180.0, 0.0)
     e_biax = (e_mod_pa / (1.0 - nu_f)) * 1.0e-6
     sigma_cte_bulk_mpa = e_biax * abs(alpha_f - alpha_sub) * dt_mismatch_bulk * creep_relief
 
     # Transient pulse: cold bulk constrains the 1.5 mm substrate skin (delta_th ~ 100 um << 1.5 mm),
-    # so membrane flash stress and peak-gradient stress are in-phase co-directional biaxial compressive
-    # stresses and add linearly (NOT quadrature hypot!).
+    # so incremental membrane flash stress and positive hot-surface gradient excursion are in-phase
+    # co-directional compressive stresses that sum strictly to e_biax * alpha_f * max_z(dT_flash(z))!
     t_film_peak = t_cur[:n_film]
-    t_film_mean_rise = float(np.mean(t_film_peak - t_bulk[:n_film]))
+    dt_film_flash = t_film_peak - t_bulk[:n_film]
+    t_film_mean_rise = float(np.mean(dt_film_flash))
     sigma_cte_flash_mpa = e_biax * abs(alpha_f * t_film_mean_rise)
-    sigma_grad_flash_mpa = e_biax * alpha_f * float(np.max(np.abs(t_film_peak - np.mean(t_film_peak))))
+    sigma_grad_flash_mpa = e_biax * alpha_f * float(np.max(np.maximum(dt_film_flash - t_film_mean_rise, 0.0)))
     sigma_cyclic_range_mpa = sigma_cte_flash_mpa + sigma_grad_flash_mpa
     sigma_total_peak_mpa = sigma_cte_bulk_mpa + sigma_cyclic_range_mpa
 

@@ -475,30 +475,35 @@ def _compute_compact_hts_mirror_flux_sweep() -> List[Dict[str, Any]]:
                 pol_t=0.85,
             )
 
-            # Exact 3D cylindrical view-factor wall loading at scaled first-wall radius r_wall:
-            # W_n(z_w) = (0.80 * P_fus) / (4*pi) * integral[ S(z') * (r_wall / ((z_w-z')^2 + r_wall^2)^(3/2)) dz' ]
-            # Wait: radial current through cylinder of radius r_wall from line source at r=0 is:
-            # J_r(z_w) = integral S(z') * [ r_wall / (4*pi * (r_wall^2 + (z_w - z')^2)^(3/2)) ] dz'
-            # Check normalization: integral_{-inf}^{+inf} r_wall / (4*pi * (r_wall^2 + u^2)^(3/2)) du
-            #   = 1 / (2*pi * r_wall) -> multiplying by 2*pi*r_wall gives EXACTLY 1.0!
+            # Exact 3D cylindrical view-factor wall current J_r(z_w) [n/cm^2/s] at scaled first-wall radius r_wall:
+            # Note: uncollided scalar flux on a cylinder exceeds J_r by ~pi/2 (~1.57x) before albedo; we report
+            # radial wall current J_r (= W_n / E_n, matching standard fusion wall-loading convention) AND
+            # include exact Kulsrud (1982) spin-polarized angular focusing for the polarized branch!
+            from .nuclear import spin_polarized_dt_weights
+
             z_m = np.asarray(prof_unpol["z_m"], dtype=np.float64)
             dz_m = float(z_m[1] - z_m[0])
             pdf_z = np.asarray(prof_unpol["axial_pdf_per_m"], dtype=np.float64)
             dist2 = (z_m[:, None] - z_m[None, :]) ** 2 + r_wall**2
-            kernel = r_wall / (4.0 * PI * (dist2 ** 1.5))  # [1/m^2 per m]
+            kernel_iso = r_wall / (4.0 * PI * (dist2 ** 1.5))  # [1/m^2 per m]
+            _, frac_sin2, frac_1_plus_3cos2 = spin_polarized_dt_weights(0.85, 0.85)
+            cos2_th = ((z_m[:, None] - z_m[None, :]) ** 2) / dist2
+            sin2_th = 1.0 - cos2_th
+            ang_fac_pol = frac_sin2 * (1.5 * sin2_th) + frac_1_plus_3cos2 * (0.5 * (1.0 + 3.0 * cos2_th))
+            kernel_pol = kernel_iso * ang_fac_pol
 
             e_n_14_j = 14.07e6 * EV_TO_J
             wn_to_flux = 1.0e6 / e_n_14_j * 1.0e-4
 
             p_fus_unpol_mw = prof_unpol["q_beam"] * p_nbi_mw
             n_dot_unpol = (p_fus_unpol_mw * 1.0e6) / E_DT_J
-            wn_unpol = float(np.max(kernel @ (pdf_z * dz_m))) * (0.80 * p_fus_unpol_mw)
+            wn_unpol = float(np.max(kernel_iso @ (pdf_z * dz_m))) * (0.80 * p_fus_unpol_mw)
             phi_peak_unpol = wn_unpol * wn_to_flux
 
             p_fus_pol_mw = prof_pol["q_beam"] * p_nbi_mw
             n_dot_pol = (p_fus_pol_mw * 1.0e6) / E_DT_J
             pdf_z_pol = np.asarray(prof_pol["axial_pdf_per_m"], dtype=np.float64)
-            wn_pol = float(np.max(kernel @ (pdf_z_pol * dz_m))) * (0.80 * p_fus_pol_mw)
+            wn_pol = float(np.max(kernel_pol @ (pdf_z_pol * dz_m))) * (0.80 * p_fus_pol_mw)
             phi_peak_pol = wn_pol * wn_to_flux
 
             rows.append(

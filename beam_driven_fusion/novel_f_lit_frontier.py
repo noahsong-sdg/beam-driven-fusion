@@ -24,9 +24,10 @@ Addresses all senior-referee (*Fusion Eng. Des.* / *Appl. Radiat. Isot.*) fideli
      - Hardened substrate R2S with trace impurities, Ra-226+NaK backing, 1-sigma MC error bars,
        archived unpatched vs. spectrum-collapsed Nb-1Zr control, and 10 CFR 61.55 Ci/m^3 Class A/C
        classification at 100 h and 5 yr.
-  4. Multi-Milk COGS (Lebeda 2025 / Diehl 2025 anchored, $26M-$65M CapEx sensitivity) &
-     9-Parameter Log-Uniform Scrambled QMC Saltelli-Sobol (90,112 evaluations, including
-     f_net_escape [1e-4, 1e-1], eta_repl [0.1, 1.0], and log-uniform h_c [25, 2000] kW/m^2K).
+  4. Cyclic COGS (author techno-economic model benchmarked against cyclotron/e-Linac routes,
+     $26M-$65M CapEx sensitivity) & 10-Parameter Log-Uniform Scrambled QMC Saltelli-Sobol
+     (98,304 evaluations, unclipped log10(COGS) sensitivity, including f_net_escape [1e-4, 1e-1],
+     eta_repl [0.1, 1.0], CapEx [$26M-$65M], and log-uniform h_c [25, 2000] kW/m^2K).
 """
 
 from __future__ import annotations
@@ -839,28 +840,24 @@ def _bateman_ac225_ac227_from_rates(
     r_ng_per_s: float,
     r_n3n_per_s: float = 0.0,
     t_irrad_days: float = 10.0,
-    t_turnaround_days: float = 1.76,
+    t_turnaround_days: Optional[float] = None,
     t_milk_days: float = 10.0,
     facility_availability: float = 0.85,
 ) -> Dict[str, float]:
     """Exact physically consistent Bateman kinetics respecting Ra-225 / Ra-226 isotopic inseparability (Z=88):
 
       Because Ra-225 and Ra-226 CANNOT be chemically separated, off-beam milking locks the entire 100 g Ra-226
-      target out of the beam! Therefore:
+      target out of the beam! Single-counted 85% facility availability is encoded directly in turnaround:
+      t_turn = t_irr * (1 - avail) / avail = 1.7647 d (so T_cyc = 11.7647 d -> 31.046 cycles/yr = EXACT 85.0% beam-on!).
       1. Direct cyclic EOB harvest (no scrub, single 100 g Ra-226 target):
-           Irradiate t_irr = 10 d, chemically strip Ac-225 at EOB (t_turn = 1.76 d turnaround), and return
-           the Ra-226+Ra-225 target immediately to beam (T_cyc = 11.76 d, 31.05 cycles/yr @ 85% avail).
-           Secular Ra-225 carryover across cycles lifts EOB Ac-225 to cyclic steady state!
-           Direct EOB Ac-227/Ac-225 uses the EXACT EOB Ac-225 denominator (no 5-d or 3-milk mismatch!).
-      2. Post-6 h Ra/Ac chemical scrub (NorthStar / G. Diehl et al. 2025):
-           Wait 6 h (>99.7% of 42.2 min Ra-227 decays to Ac-227), strip 99.9% of ALL Ac (discarding EOB Ac-225
-           and Ac-227), then hold the Ra-226+Ra-225 target off-beam for t_milk = 10 d to elute clean Milk-1 Ac-225:
-             - Single 100 g Ra-226 target: T_cyc_scrub = 10 d irr + 0.25 d scrub + 10 d off-beam milk = 20.25 d
-               (15.33 cycles/yr @ 85% avail — honest 2x beam-duty / holdup penalty!).
-             - 2-target alternating carousel (200 g Ra-226): keeps beam busy continuously (31.05 cycles/yr)
-               while the alternate 100 g target grows Milk-1 Ac-225 off-beam.
-           Residual Ac-227/Ac-225 divides ALL residual Ac-227 by Milk-1 Ac-225 alone (not a 3-milk sum!).
+           T_cyc = 11.7647 d -> 31.046 cycles/yr (exact 85% availability, NO double-counting!).
+      2. Post-6 h Ra/Ac chemical scrub (NorthStar-style):
+           - Single 100 g target: T_cyc_1tgt = 10 + 0.25 + 10 + 1.7647 = 22.0147 d (16.591 cycles/yr).
+           - 2-target alternating carousel (200 g): beam cycles every 11.7647 d (31.046 cycles/yr;
+             each individual target cycles every 23.5294 d, with its exact Milk-1 Ac-227/Ac-225 denominator).
     """
+    if t_turnaround_days is None:
+        t_turnaround_days = t_irrad_days * (1.0 - facility_availability) / max(facility_availability, 1e-6)
     lam_ra225 = math.log(2.0) / (14.9 * 86400.0)
     lam_ac225 = math.log(2.0) / (9.92 * 86400.0)
     lam_ra227 = math.log(2.0) / (42.2 * 60.0)
@@ -924,15 +921,17 @@ def _bateman_ac225_ac227_from_rates(
     ra227_decayed_6h = n_ra227_eob * (1.0 - math.exp(-lam_ra227 * t_scrub))
     ra227_rem_6h = n_ra227_eob * math.exp(-lam_ra227 * t_scrub)
     a_ac227_post_scrub_ci = (lam_ac227 * (0.001 * (n_ac227_eob + ra227_decayed_6h) + ra227_rem_6h)) / T2_BQ_PER_CI
-    # Exact Milk-1 denominator (all residual Ac-227 elutes in Milk-1 alone!)
-    ratio_post_scrub_milk1_pct = 100.0 * a_ac227_post_scrub_ci / max(a_ac225_scrub_milk1_ci, 1e-30)
+    # Exact Milk-1 denominators for BOTH 1-target (22.015 d) and 2-target carousel (23.529 d)!
+    ratio_post_scrub_milk1_pct = 100.0 * a_ac227_post_scrub_ci / max(a_ac225_scrub_milk1_1tgt_ci, 1e-30)
+    ratio_post_scrub_milk1_2tgt_pct = 100.0 * a_ac227_post_scrub_ci / max(a_ac225_scrub_milk1_2tgt_ci, 1e-30)
 
     n_ra224_eob = (r_n3n_per_s / lam_ra224) * (1.0 - math.exp(-lam_ra224 * t_i))
     a_ra224_eob_ci = (lam_ra224 * n_ra224_eob) / T2_BQ_PER_CI
 
-    cycles_yr_direct = (365.25 * facility_availability) / (t_irrad_days + t_turnaround_days)
-    cycles_yr_scrub_1tgt = (365.25 * facility_availability) / (t_irrad_days + 0.25 + t_milk_days + t_turnaround_days)
-    cycles_yr_scrub_2tgt = cycles_yr_direct  # 2 alternating 100 g targets (200 g Ra-226) keep beam on continuously
+    # Single-counted 85% facility availability (already embedded in t_turnaround_days = 1.7647 d -> NO 0.85^2 bug!)
+    cycles_yr_direct = 365.25 / (t_irrad_days + t_turnaround_days)
+    cycles_yr_scrub_1tgt = 365.25 / (t_irrad_days + 0.25 + t_milk_days + t_turnaround_days)
+    cycles_yr_scrub_2tgt = cycles_yr_direct  # 2 alternating 100 g targets (200 g Ra-226) keep beam at 85% avail
 
     ac225_yr_direct = a_ac225_cyc_eob_ci * cycles_yr_direct
     ac225_yr_scrub_1tgt = a_ac225_scrub_milk1_1tgt_ci * cycles_yr_scrub_1tgt
@@ -952,9 +951,11 @@ def _bateman_ac225_ac227_from_rates(
         "scrub_1tgt_yield_penalty_pct": 100.0 * (1.0 - ac225_yr_scrub_1tgt / max(ac225_yr_direct, 1e-30)),
         "scrub_2tgt_yield_penalty_pct": 100.0 * (1.0 - ac225_yr_scrub_2tgt / max(ac225_yr_direct, 1e-30)),
         "facility_availability_assumed": facility_availability,
+        "t_turnaround_days": t_turnaround_days,
         "ac227_per_batch_ci": a_ac227_cycle_ci,
         "ac227_to_ac225_activity_ratio_pct": ratio_direct_eob_pct,
         "ac227_to_ac225_post_6h_scrub_pct": ratio_post_scrub_milk1_pct,
+        "ac227_to_ac225_post_6h_scrub_2tgt_pct": ratio_post_scrub_milk1_2tgt_pct,
         "meets_clinical_0_1pct_direct_harvest": ratio_direct_eob_pct < 0.10,
         "meets_clinical_0_1pct_post_6h_scrub": ratio_post_scrub_milk1_pct < 0.10,
     }
@@ -1262,7 +1263,7 @@ def run_openmc_radiopharma_purity_and_uq(
     chain_path = resolve_depletion_chain_path()
     raw_chain = openmc.deplete.Chain.from_xml(str(chain_path))
     patched_chain = openmc.deplete.Chain.from_xml(str(chain_path))
-    nb92m_patch_meta = _patch_nb92m_isomer_branching(patched_chain, f_nb93=0.3385, f_mo92=0.5368)
+    nb92m_patch_meta = _patch_nb92m_isomer_branching(patched_chain, f_nb93=0.3385, f_mo92=0.5456)
 
     e_p_dose, h_p_dose = openmc.data.dose_coefficients("photon", "AP")
     os.environ["OPENMC_CROSS_SECTIONS"] = str(xs_e8)
@@ -1324,13 +1325,29 @@ def run_openmc_radiopharma_purity_and_uq(
         openmc.config["chain_file"] = str(red_chain_path)
 
         old_cwd = os.getcwd()
+        n_rel_sd = 0.005
         try:
             os.chdir(str(mxs_dir))
+            t_nflux = openmc.Tally(name="sub_nflux")
+            t_nflux.filters = [openmc.CellFilter([c_sub]), openmc.ParticleFilter(["neutron"])]
+            t_nflux.scores = ["flux"]
+            m_n = openmc.Model(
+                geometry=openmc.Geometry([c_sub, c_ra, c_nak, c_vac]),
+                materials=mats, settings=st_n, tallies=openmc.Tallies([t_nflux]),
+            )
             fluxes, micro_xs = openmc.deplete.get_microxs_and_flux(
-                model=openmc.Model(geometry=openmc.Geometry([c_sub, c_ra, c_nak, c_vac]), materials=mats, settings=st_n),
+                model=m_n,
                 domains=[mat_sub], chain_file=str(red_chain_path), reaction_rate_mode="direct",
                 run_kwargs={"cwd": str(mxs_dir), "output": False},
             )
+            sp_n_files = sorted(mxs_dir.glob("statepoint.*.h5"))
+            if sp_n_files:
+                with openmc.StatePoint(str(sp_n_files[-1])) as sp_n:
+                    if sp_n.tallies:
+                        tn = next(iter(sp_n.tallies.values()))
+                        nm = float(tn.mean.sum()); ns = float(math.sqrt(float(np.sum(tn.std_dev**2))))
+                        if nm > 0.0:
+                            n_rel_sd = ns / nm
             dep_dir = sdir / "dep"; dep_dir.mkdir(exist_ok=True)
             os.chdir(str(dep_dir))
             cool_h = [0.0, 1.0, 24.0, 720.0, 8760.0]
@@ -1340,11 +1357,10 @@ def run_openmc_radiopharma_purity_and_uq(
                 materials=openmc.Materials([mat_sub]), fluxes=fluxes, micros=micro_xs,
                 chain_file=str(red_chain_path), normalization_mode="source-rate",
             )
-            openmc.deplete.PredictorIntegrator(op, dt_list, source_rates=sr_list, timestep_units="s").integrate()
+            openmc.deplete.CF4Integrator(op, dt_list, source_rates=sr_list, timestep_units="s").integrate()
             res_dep = openmc.deplete.Results(str(dep_dir / "depletion_results.h5"))
 
-            # Actual 5-yr (85% capacity factor) OpenMC depletion + 1-yr cool for exact 10 CFR 61.55 Table 1 LLW!
-            # (Reuses fluxes & micro_xs in <0.5 s — eliminates linear 438x Ta-182/Co-60 saturation error!)
+            # Actual 5-yr (85% capacity factor) OpenMC CF4 depletion + 1-yr cool for exact 10 CFR 61.55 Table 1 LLW!
             dep5_dir = sdir / "dep_5yr"; dep5_dir.mkdir(exist_ok=True)
             os.chdir(str(dep5_dir))
             mat_sub5 = _make_sub_mat(sk); mat_sub5.id = mat_sub.id
@@ -1354,7 +1370,7 @@ def run_openmc_radiopharma_purity_and_uq(
             )
             dt5 = [365.25 * 86400.0] * 5 + [365.25 * 86400.0]
             sr5 = [0.85 * source_rate_n_s] * 5 + [0.0]
-            openmc.deplete.PredictorIntegrator(op5, dt5, source_rates=sr5, timestep_units="s").integrate()
+            openmc.deplete.CF4Integrator(op5, dt5, source_rates=sr5, timestep_units="s").integrate()
             res_dep5 = openmc.deplete.Results(str(dep5_dir / "depletion_results.h5"))
         finally:
             os.chdir(old_cwd)
@@ -1417,7 +1433,10 @@ def run_openmc_radiopharma_purity_and_uq(
                 tl = sp.get_tally(name="ph_dose")
                 val = float(tl.mean.sum()); sd = float(math.sqrt(np.sum(tl.std_dev**2)))
             conv = (tot_g / det_vol) * 3600.0 * 1.0e-9
-            doses[f"{ch:g}h"] = val * conv; doses_sd[f"{ch:g}h"] = sd * conv
+            d_mean = val * conv
+            ph_rel_sd = sd / max(val, 1e-30)
+            doses[f"{ch:g}h"] = d_mean
+            doses_sd[f"{ch:g}h"] = d_mean * math.hypot(n_rel_sd, ph_rel_sd)
 
         # Exact NRC 10 CFR 61.55 Table 1 Sum-of-Fractions (activated metal limits [Ci/m^3]):
         #   Nb-94: 0.2, Tc-99: 3.0, Ni-59: 220.0, C-14: 80.0
@@ -1566,13 +1585,13 @@ def run_cyclotron_economics_and_sobol(bca_bench: Dict[str, Any], envelope: Dict[
         {
             "architecture": f"{p_ref_kw:.1f} kW LiT (H2O+6h Scrub; 1x100 g Ra Off-Beam, $26M)",
             "capex_m_usd": 26.0, "ac227_pct": h2o_row["ac227_to_ac225_post_6h_scrub_pct"],
-            "feedstock": "100 g Ra-226 (10 d irr + 10 d off-beam milk = 20.25 d cycle)",
+            "feedstock": "100 g Ra-226 (10 d irr + 0.25 d scrub + 10 d milk + 1.765 d turn = 22.01 d cycle)",
             **_evaluate_lit_cogs_model(p_ref_kw, h2o_row["ac225_annual_post_scrub_1tgt_100g_ci"], 26.0, dc_ref, 8.0, 100.0, p_ref_kw, dc_ref, hotcell_opex_m_yr=3.8),
         },
         {
             "architecture": f"{p_ref_kw:.1f} kW LiT (H2O+6h Scrub; 2x100 g Carousel, $26M)",
-            "capex_m_usd": 26.0, "ac227_pct": h2o_row["ac227_to_ac225_post_6h_scrub_pct"],
-            "feedstock": "200 g Ra-226 alternating carousel (keeps beam continuously loaded)",
+            "capex_m_usd": 26.0, "ac227_pct": h2o_row["ac227_to_ac225_post_6h_scrub_2tgt_pct"],
+            "feedstock": "200 g Ra-226 alternating carousel (23.53 d/target; beam at 85% avail)",
             **_evaluate_lit_cogs_model(p_ref_kw, h2o_row["ac225_annual_post_scrub_2tgt_200g_ci"], 26.0, dc_ref, 8.0, 200.0, p_ref_kw, dc_ref, hotcell_opex_m_yr=4.2),
         },
         {
@@ -1661,7 +1680,8 @@ def run_cyclotron_economics_and_sobol(bca_bench: Dict[str, Any], envelope: Dict[
         ci_yr = np.maximum(nak_v_b4c["ac225_annual_ci"] * xs_sc * (lo / p_ref_kw) * (dc_opt / dc_ref), 1e-6)
         opex_m = 3.5 + 2.0 * ((capex_m - 26.0) / 39.0)
         tot_yr = capex_m * 1.0e6 * 0.20 + 100.0 * 100_000.0 * 0.20 + opex_m * 1.0e6 + (8.0 * 30_000.0 * 0.25 + 400_000.0) + (lo * 1e-3 / 0.50) * 8760.0 * (0.85 * dc_opt) * 80.0
-        y_cogs = np.minimum(tot_yr / (ci_yr * 1_000.0), 50_000.0)
+        # Unclipped USD/mCi distribution; Sobol indices computed on log10(COGS) to avoid tail-clip distortion!
+        y_cogs = tot_yr / (ci_yr * 1_000.0)
         return y_flux, y_cogs
 
     # Explicit 60-sample validation of vectorized RC surrogate vs full Crank-Nicolson PDE across 10D Sobol domain
@@ -1722,7 +1742,13 @@ def run_cyclotron_economics_and_sobol(bca_bench: Dict[str, Any], envelope: Dict[
         yab_f_list.append(yf); yab_c_list.append(yc)
 
     sob_f = _compute_sobol_with_bootstrap(ya_f, yb_f, yab_f_list, 200, 777)
-    sob_c = _compute_sobol_with_bootstrap(ya_c, yb_c, yab_c_list, 200, 778)
+    sob_c = _compute_sobol_with_bootstrap(
+        np.log10(np.maximum(ya_c, 1.0)),
+        np.log10(np.maximum(yb_c, 1.0)),
+        [np.log10(np.maximum(yc, 1.0)) for yc in yab_c_list],
+        200,
+        778,
+    )
     sobol_rows = []
     for j in range(d_dim):
         sf, sc = sob_f[j], sob_c[j]
@@ -1744,7 +1770,7 @@ def run_cyclotron_economics_and_sobol(bca_bench: Dict[str, Any], envelope: Dict[
         "cyclotron_vs_lit_economics": facilities,
         "commercial_supply_and_thorium_verdict": commercial_verdict,
         "sobol_global_sensitivity": {
-            "method": "10-param log-uniform Scrambled QMC Sobol (incl. CapEx $26M-$65M) + mean-centered Saltelli(2010)/Jansen(1999) + 200x bootstrap 95% CIs",
+            "method": "10-param log-uniform Scrambled QMC Sobol (incl. CapEx $26M-$65M, unclipped log10(COGS)) + mean-centered Saltelli(2010)/Jansen(1999) + 200x bootstrap 95% CIs",
             "n_base_samples": n_base, "total_evaluations": n_base * (d_dim + 2),
             "surrogate_vs_pde_validation": surrogate_val,
             "sum_S1_yield": sum_s1_f, "sum_S1_cogs": sum_s1_c,

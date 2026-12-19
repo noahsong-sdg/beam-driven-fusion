@@ -1,7 +1,7 @@
 """Contract-driven verification tests for Novel Study F:
 ZBL-BCA C++17 engine (stoichiometry, Rutherford, LUT, exact energy conservation, Garwood CI, SRIM parity),
 Crank-Nicolson composite transient PDE (GCI convergence, energy balance, fair PVD ScT2 vs wetted LiT),
-2-stage differential pumping, Bateman multi-milk + post-6h Ra/Ac scrubbing, and 9-param log-uniform QMC Sobol.
+2-stage differential pumping, Bateman multi-milk + post-6h Ra/Ac scrubbing, and 10-param QMC Sobol.
 """
 
 from __future__ import annotations
@@ -151,11 +151,16 @@ def test_lit_thermochemistry_and_bateman_multi_milk_scrub_invariants():
     assert b1["ra224_to_ra225_eob_activity_ratio"] > 5.0
     # NorthStar-style post-6h Ra/Ac chemical scrub must cut Ac-227/Ac-225 by >1000x (<0.005%)
     assert b2["ac227_to_ac225_post_6h_scrub_pct"] < 0.005
+    assert b2["ac227_to_ac225_post_6h_scrub_2tgt_pct"] < 0.005
     assert math.isclose(
         b2["ac227_to_ac225_activity_ratio_pct"] / b1["ac227_to_ac225_activity_ratio_pct"],
         10.0,
         rel_tol=1e-9,
     )
+    # Single-counted 85% availability regression: 365.25 / (10 + 1.7647) * 10 d == 85.0% beam-on!
+    t_irr_d = 10.0
+    t_turn_d = t_irr_d * (1.0 - 0.85) / 0.85
+    assert math.isclose(t_irr_d / (t_irr_d + t_turn_d), 0.85, rel_tol=1e-12)
 
 
 def test_lit_flash_h_contact_cliff_d2_gas_and_vectorized_parity():

@@ -202,7 +202,6 @@ def solve_sloshing_mirror_axial_profile(
             th_b = math.asin(max(-1.0, min(1.0, zb / z_t)))
             th_q = 0.5 * (th_a + th_b) + 0.5 * (th_b - th_a) * _GL_X
             s_q = np.sin(th_q)
-            c_q = np.cos(th_q)
             # For quartic well b(z) = 1 + (R_m-1)(z/L_h)^4, 1 - b(z)*sin2_0 = mu0^2 * (1 - (z/z_t)^4) = mu0^2 * cos^2(th) * (1 + sin^2(th))
             # so dz / sqrt(1 - b*sin2_0) = (z_t * cos(th) dth) / (|mu0| * cos(th) * sqrt(1 + sin^2(th))) = (z_t / |mu0|) * dth / sqrt(1 + sin^2(th))!
             mu0_abs = max(abs(mu0), 1e-8)
@@ -228,8 +227,11 @@ def solve_sloshing_mirror_axial_profile(
     dz_mat = z_mid[:, None] - z_mid[None, :]
     r2_plus_dz2 = r_fw_m * r_fw_m + dz_mat * dz_mat
     sin2_theta = (r_fw_m * r_fw_m) / r2_plus_dz2
-    p_prod = pol_d * pol_t
-    ang_fac = (1.0 - p_prod) + 1.5 * p_prod * sin2_theta
+    # Exact Kulsrud (1982) spin-polarized angular factor matching nuclear.py spin_polarized_dt_weights:
+    # 2 * p(mu) = frac_sin2 * (3/2) sin^2(theta) + frac_1_plus_3cos2 * (1/2) (1 + 3 cos^2(theta))
+    _, frac_sin2, frac_1_plus_3cos2 = spin_polarized_dt_weights(pol_d, pol_t)
+    cos2_theta = 1.0 - sin2_theta
+    ang_fac = frac_sin2 * (1.5 * sin2_theta) + frac_1_plus_3cos2 * (0.5 * (1.0 + 3.0 * cos2_theta))
     kernel_3d = ang_fac * r_fw_m / np.power(r2_plus_dz2, 1.5)
     w_n_z_mw_m2 = (p_n_mw / (4.0 * PI)) * (kernel_3d @ (p_z * dz))
 
@@ -355,13 +357,17 @@ def _run_mirror_chrysopoeia_blanket(
     v_mat.add_element("Cr", 0.04, "wo")
     v_mat.add_element("Ti", 0.04, "wo")
 
-    # Actual 90 at% enriched Hg-198 (NOT natural Hg scaled linearly!) + 15 at% Li (90% Li-6)
-    lihg = openmc.Material(name="lihg_90pct_hg198")
-    lihg.set_density("g/cm3", 11.7)
-    lihg.add_nuclide("Hg198", 0.85 * 0.90, "ao")
-    lihg.add_nuclide("Hg199", 0.85 * 0.03, "ao")
-    lihg.add_nuclide("Hg200", 0.85 * 0.04, "ao")
-    lihg.add_nuclide("Hg202", 0.85 * 0.03, "ao")
+    # Exact tokamak-transmutation 900 K LiHg (10.644 g/cm^3, 85% Hg [90% Hg-198 + exact natural-proportional
+    # remaining Hg isotopes] + 15% Li [90% Li-6]) for true apples-to-apples comparison!
+    lihg = openmc.Material(name="lihg_90pct_hg198", temperature=900.0)
+    lihg.set_density("g/cm3", 10.644)
+    lihg.add_nuclide("Hg196", 0.85 * 0.00014, "ao")
+    lihg.add_nuclide("Hg198", 0.85 * 0.90000, "ao")
+    lihg.add_nuclide("Hg199", 0.85 * 0.01874, "ao")
+    lihg.add_nuclide("Hg200", 0.85 * 0.02567, "ao")
+    lihg.add_nuclide("Hg201", 0.85 * 0.01464, "ao")
+    lihg.add_nuclide("Hg202", 0.85 * 0.03318, "ao")
+    lihg.add_nuclide("Hg204", 0.85 * 0.00763, "ao")
     lihg.add_nuclide("Li6", 0.15 * 0.90, "ao")
     lihg.add_nuclide("Li7", 0.15 * 0.10, "ao")
 
@@ -398,13 +404,13 @@ def _run_mirror_chrysopoeia_blanket(
     z_bot = openmc.ZPlane(z0=-half_length_cm - 2.0, boundary_type="vacuum")
     z_top = openmc.ZPlane(z0=+half_length_cm + 2.0, boundary_type="vacuum")
 
-    # Symmetric non-overlapping 45-deg oblique midplane-aimed NBI ducts WITH 1.0 cm V-4Cr-4Ti structural duct liners!
-    # For n_nbi_ducts = 8, place 4 symmetric opposing pairs at phi = 0, 90 (entering +z / -z) AND alternate
-    # +/-45 deg polar tilts at phi = 45, 135 so adjacent ducts on BOTH +z and -z are spaced by 90 deg (zero overlap!).
+    # Mathematically verified non-overlapping 45-deg oblique midplane-aimed NBI ducts WITH 1.0 cm V-4Cr-4Ti liners!
+    # For n_nbi_ducts = 8, [(45,0), (45,90), (-45,0), (-45,90)] places 4 exits at 90-deg azimuth on +z AND 4 on -z
+    # (exact max non-overlapping outer radius at r=25 cm = 17.678 cm > 16.0 cm liner outer radius -> ZERO overlap!).
     if n_nbi_ducts > 0:
         n_pairs = max(1, n_nbi_ducts // 2)
         if n_nbi_ducts == 8:
-            duct_specs = [(45.0, 0.0), (45.0, 90.0), (-45.0, 45.0), (-45.0, 135.0)]
+            duct_specs = [(45.0, 0.0), (45.0, 90.0), (-45.0, 0.0), (-45.0, 90.0)]
         else:
             duct_specs = [(45.0, k * (180.0 / n_pairs)) for k in range(n_pairs)]
         union_vac = None
@@ -464,6 +470,7 @@ def _run_mirror_chrysopoeia_blanket(
     st.run_mode = "fixed source"
     st.batches = batches
     st.particles = particles
+    st.temperature = {"method": "interpolation", "tolerance": 700.0}
     st.source = openmc.FileSource(str(src_h5))
 
     sp_p = openmc.Model(
@@ -555,14 +562,21 @@ def _run_throat_coil_shielding_scan(
         w_mat = openmc.Material(name="fw_w"); w_mat.set_density("g/cm3", 19.25); w_mat.add_element("W", 1.0)
         v_mat = openmc.Material(name="v4cr4ti"); v_mat.set_density("g/cm3", 6.10)
         v_mat.add_element("V", 0.92, "wo"); v_mat.add_element("Cr", 0.04, "wo"); v_mat.add_element("Ti", 0.04, "wo")
-        lihg = openmc.Material(name="lihg"); lihg.set_density("g/cm3", 12.16)
-        lihg.add_nuclide("Hg198", 0.85 * 0.90, "ao"); lihg.add_nuclide("Hg200", 0.85 * 0.10, "ao")
+        lihg = openmc.Material(name="lihg", temperature=900.0); lihg.set_density("g/cm3", 10.644)
+        lihg.add_nuclide("Hg196", 0.85 * 0.00014, "ao"); lihg.add_nuclide("Hg198", 0.85 * 0.90000, "ao")
+        lihg.add_nuclide("Hg199", 0.85 * 0.01874, "ao"); lihg.add_nuclide("Hg200", 0.85 * 0.02567, "ao")
+        lihg.add_nuclide("Hg201", 0.85 * 0.01464, "ao"); lihg.add_nuclide("Hg202", 0.85 * 0.03318, "ao")
+        lihg.add_nuclide("Hg204", 0.85 * 0.00763, "ao")
         lihg.add_nuclide("Li6", 0.15 * 0.90, "ao"); lihg.add_nuclide("Li7", 0.15 * 0.10, "ao")
         flibe = openmc.Material(name="flibe_cc"); flibe.set_density("g/cm3", 1.94)
         flibe.add_nuclide("Li6", 2.0 * 0.90, "ao"); flibe.add_nuclide("Li7", 2.0 * 0.10, "ao")
         flibe.add_element("Be", 1.0, "ao"); flibe.add_element("F", 4.0, "ao")
+        eurofer = openmc.Material(name="eurofer_cc"); eurofer.set_density("g/cm3", 7.80)
+        eurofer.add_element("Fe", 0.89, "wo"); eurofer.add_element("Cr", 0.09, "wo")
+        eurofer.add_element("W", 0.011, "wo"); eurofer.add_element("Mn", 0.004, "wo")
+        eurofer.add_element("V", 0.002, "wo"); eurofer.add_element("C", 0.003, "wo")
 
-        mats = openmc.Materials([wc_shield, rebco_pack, w_mat, v_mat, lihg, flibe])
+        mats = openmc.Materials([wc_shield, rebco_pack, w_mat, v_mat, lihg, flibe, eurofer])
         mats.cross_sections = str(xs_path)
 
         # Throat plasma bore r_bore = 10 cm; 15 cm axial WC nose shield at |z| = 185-200 cm protects coil front face!
@@ -576,6 +590,9 @@ def _run_throat_coil_shielding_scan(
         c_r_w1 = openmc.ZCylinder(r=25.5)
         c_r_v1 = openmc.ZCylinder(r=26.5)
         c_r_hg = openmc.ZCylinder(r=47.5)
+        c_r_v2 = openmc.ZCylinder(r=50.5)
+        c_r_fl = openmc.ZCylinder(r=110.5)
+        c_r_eu = openmc.ZCylinder(r=113.5)
         c_r_bore = openmc.ZCylinder(r=r_bore)
         c_r_sh = openmc.ZCylinder(r=r_coil_in)
         c_r_c1 = openmc.ZCylinder(r=r_coil_inner_layer)
@@ -591,14 +608,17 @@ def _run_throat_coil_shielding_scan(
         z_p215 = openmc.ZPlane(z0=+(half_length_cm + 15.0))
         z_p260 = openmc.ZPlane(z0=+(half_length_cm + 60.0), boundary_type="vacuum")
 
-        # Central cell (|z| < 185 cm): plasma + W + V + LiHg + FLiBe blanket; |z| in [185, 200]: 15 cm axial WC nose shield
+        # Full central cell (|z| < 185 cm): W + V + LiHg + outer V + FLiBe + Eurofer matching blanket model exactly!
         cc_z = +z_m185 & -z_p185
         nose_sh_z = (+z_p185 & -z_p200) | (+z_m200 & -z_m185)
         cell_cc_pl = openmc.Cell(name="cc_plasma", region=-c_r_pl & cc_z)
         cell_cc_w = openmc.Cell(name="cc_w", fill=w_mat, region=+c_r_pl & -c_r_w1 & cc_z)
         cell_cc_v = openmc.Cell(name="cc_v", fill=v_mat, region=+c_r_w1 & -c_r_v1 & cc_z)
         cell_cc_hg = openmc.Cell(name="cc_lihg", fill=lihg, region=+c_r_v1 & -c_r_hg & cc_z)
-        cell_cc_fl = openmc.Cell(name="cc_flibe", fill=flibe, region=+c_r_hg & -c_r_w & cc_z)
+        cell_cc_v2 = openmc.Cell(name="cc_v2", fill=v_mat, region=+c_r_hg & -c_r_v2 & cc_z)
+        cell_cc_fl = openmc.Cell(name="cc_flibe", fill=flibe, region=+c_r_v2 & -c_r_fl & cc_z)
+        cell_cc_eu = openmc.Cell(name="cc_eurofer", fill=eurofer, region=+c_r_fl & -c_r_eu & cc_z)
+        cell_cc_out = openmc.Cell(name="cc_void", region=+c_r_eu & -c_r_w & cc_z)
 
         cell_nose_pl = openmc.Cell(name="nose_plasma", region=-c_r_bore & nose_sh_z)
         cell_nose_wc = openmc.Cell(name="nose_wc_axial_shield", fill=wc_shield, region=+c_r_bore & -c_r_w & nose_sh_z)
@@ -615,7 +635,7 @@ def _run_throat_coil_shielding_scan(
         cell_th_void = openmc.Cell(name="throat_outer_void", region=+c_r_c2 & -c_r_w & throat_z)
 
         geom = openmc.Geometry([
-            cell_cc_pl, cell_cc_w, cell_cc_v, cell_cc_hg, cell_cc_fl,
+            cell_cc_pl, cell_cc_w, cell_cc_v, cell_cc_hg, cell_cc_v2, cell_cc_fl, cell_cc_eu, cell_cc_out,
             cell_nose_pl, cell_nose_wc,
             cell_th_bore, cell_th_sh, cell_coil_nose, cell_coil_rear, cell_coil_out, cell_th_void,
         ])
@@ -640,7 +660,50 @@ def _run_throat_coil_shielding_scan(
         st = openmc.Settings()
         st.run_mode = "fixed source"; st.batches = batches; st.particles = particles
         st.photon_transport = True
+        st.temperature = {"method": "interpolation", "tolerance": 700.0}
         st.source = openmc.FileSource(str(src_h5)); st.seed = 8100 + int(t_shield_cm)
+
+        # Two-stage OpenMC 0.16 native MAGIC WeightWindowGenerator for deep shields (t >= 35 cm)
+        # so 35-45 cm coupled n+gamma REBCO nose tallies achieve <5-8% 1-sigma convergence!
+        ww_used = False
+        if t_shield_cm >= 35.0:
+            wwg_dir = cdir / "wwg"
+            wwg_dir.mkdir(exist_ok=True)
+            cmesh = openmc.CylindricalMesh(
+                r_grid=np.linspace(0.0, r_coil_out + 5.0, 14),
+                phi_grid=np.array([0.0, 2.0 * PI]),
+                z_grid=np.concatenate([
+                    np.linspace(-(half_length_cm + 60.0), -half_length_cm, 7)[:-1],
+                    np.linspace(-half_length_cm, +half_length_cm, 11)[:-1],
+                    np.linspace(+half_length_cm, +(half_length_cm + 60.0), 7),
+                ]),
+            )
+            st_wwg = openmc.Settings()
+            st_wwg.run_mode = "fixed source"; st_wwg.batches = 8; st_wwg.particles = 15_000
+            st_wwg.photon_transport = True
+            st_wwg.temperature = {"method": "interpolation", "tolerance": 700.0}
+            st_wwg.source = openmc.FileSource(str(src_h5)); st_wwg.seed = 8200 + int(t_shield_cm)
+            st_wwg.weight_window_generators = [
+                openmc.WeightWindowGenerator(
+                    mesh=cmesh, energy_bounds=[0.0, 1.0e5, 2.0e7], particle_type="neutron",
+                    method="magic", max_realizations=8, update_interval=2, on_the_fly=True,
+                ),
+                openmc.WeightWindowGenerator(
+                    mesh=cmesh, energy_bounds=[0.0, 5.0e5, 2.0e6, 1.0e7], particle_type="photon",
+                    method="magic", max_realizations=8, update_interval=2, on_the_fly=True,
+                ),
+            ]
+            openmc.Model(geometry=geom, materials=mats, settings=st_wwg).run(cwd=str(wwg_dir), output=False)
+            ww_file = wwg_dir / "weight_windows.h5"
+            if ww_file.is_file():
+                wws = openmc.WeightWindowsList.from_hdf5(str(ww_file))
+                for ww in wws:
+                    ww.max_split = 8
+                st.weight_windows = wws
+                st.weight_windows_on = True
+                st.max_history_splits = 12
+                st.particles = 30_000
+                ww_used = True
 
         sp_p = openmc.Model(
             geometry=geom, materials=mats, settings=st,
@@ -698,6 +761,7 @@ def _run_throat_coil_shielding_scan(
             "peak_nuclear_heating_mw_cm3": heat_nose_mw,
             "peak_nuclear_heating_sd_mw_cm3": heat_nose_sd,
             "peak_heating_photon_fraction": heat_nose_gamma_frac,
+            "magic_weight_windows_used": ww_used,
             "coil_avg_fluence_n_cm2_fpy": fluence_avg_fpy,
             "coil_avg_heating_mw_cm3": ha_tot_ev * conv_avg,
             "coil_avg_heating_sd_mw_cm3": ha_tot_sd * conv_avg,
@@ -838,6 +902,7 @@ def _run_mirror_medical_sleeve(
     st.run_mode = "fixed source"
     st.batches = batches
     st.particles = particles
+    st.temperature = {"method": "interpolation", "tolerance": 700.0}
     st.source = openmc.FileSource(str(src_h5))
     sp_p = openmc.Model(
         geometry=geom, materials=mats, settings=st, tallies=openmc.Tallies([t_th])
@@ -856,6 +921,7 @@ def _run_mirror_medical_sleeve(
         "th230_n2n_per_source_n_10cm_sleeve": th_n2n,
         "th230_n2n_sd": th_sd,
         "th229_ci_yr_per_mw_fus_in_sleeve": ci_th229_mw_yr,
+        "th229_ci_yr_per_mw_fus_in_sleeve_85pct_duty": 0.85 * ci_th229_mw_yr,
     }
 
 
@@ -899,9 +965,12 @@ def run_study_e_gdt_vns_axial_openmc(
     src_slosh = _export_gdt_sloshing_file_source(p_unpol, run_dir / "src_sloshing_unpol.h5", seed=702)
     src_pol = _export_gdt_sloshing_file_source(p_pol, run_dir / "src_sloshing_pol.h5", seed=703)
 
-    # Pure Chrysopoeia Blanket (exact tokamak-transmutation radial build & 90% Hg-198 across 0, 2, 4, 8 NBI ducts!)
+    # Pure Chrysopoeia Blanket (exact tokamak-transmutation 900 K radial build & 90% Hg-198 across 0/2/4/8 NBI ducts,
+    # running BOTH unpolarized AND spin-polarized NBI-duct suites so zero misattribution occurs!)
     chry_unif = _run_mirror_chrysopoeia_blanket(src_unif, run_dir / "chry_uniform", xs_path, n_nbi_ducts=0)
     chry_slosh = _run_mirror_chrysopoeia_blanket(src_slosh, run_dir / "chry_slosh_unpol", xs_path, n_nbi_ducts=0)
+    chry_unpol_4d = _run_mirror_chrysopoeia_blanket(src_slosh, run_dir / "chry_slosh_unpol_4ducts_r15", xs_path, n_nbi_ducts=4, duct_radius_cm=15.0)
+    chry_unpol_8d = _run_mirror_chrysopoeia_blanket(src_slosh, run_dir / "chry_slosh_unpol_8ducts_r15", xs_path, n_nbi_ducts=8, duct_radius_cm=15.0)
     chry_pol = _run_mirror_chrysopoeia_blanket(src_pol, run_dir / "chry_slosh_pol", xs_path, n_nbi_ducts=0)
     chry_pol_2d = _run_mirror_chrysopoeia_blanket(src_pol, run_dir / "chry_slosh_pol_2ducts_r25", xs_path, n_nbi_ducts=2, duct_radius_cm=25.0)
     chry_pol_4d = _run_mirror_chrysopoeia_blanket(src_pol, run_dir / "chry_slosh_pol_4ducts_r15", xs_path, n_nbi_ducts=4, duct_radius_cm=15.0)
@@ -912,6 +981,29 @@ def run_study_e_gdt_vns_axial_openmc(
     med_unif = _run_mirror_medical_sleeve(src_unif, run_dir / "med_uniform", xs_path, z_peak_cm=z_pk_cm)
     med_slosh = _run_mirror_medical_sleeve(src_slosh, run_dir / "med_slosh_unpol", xs_path, z_peak_cm=z_pk_cm)
     med_pol = _run_mirror_medical_sleeve(src_pol, run_dir / "med_slosh_pol", xs_path, z_peak_cm=z_pk_cm)
+
+    # Fully Closed Unpolarized Medical VNS Operating Point (80 keV, B0=2.5 T, Rm=8, a=18 cm, ne=1.5e20):
+    # Re-solved self-consistently in 2D Fokker-Planck + 3D OpenMC medical sleeve & 8-duct blanket!
+    p_closed_80 = solve_sloshing_mirror_axial_profile(
+        e_beam_kev=80.0, te_kev=2.5, mirror_ratio=8.0, inj_angle_deg=45.0, ne_m3=1.5e20, pol_d=0.0, pol_t=0.0
+    )
+    src_closed_80 = _export_gdt_sloshing_file_source(p_closed_80, run_dir / "src_closed_80kev_unpol.h5", plasma_r0_cm=18.0, seed=709)
+    chry_closed_80_8d = _run_mirror_chrysopoeia_blanket(src_closed_80, run_dir / "chry_closed_80kev_8ducts", xs_path, n_nbi_ducts=8, duct_radius_cm=15.0)
+    med_closed_80 = _run_mirror_medical_sleeve(src_closed_80, run_dir / "med_closed_80kev_unpol", xs_path, z_peak_cm=p_closed_80["z_peak_m"] * 100.0)
+    p_fus_closed_80 = 20.0 * float(p_closed_80["q_beam"])
+    closed_80kev_medical_vns = {
+        "e_beam_kev": 80.0, "b0_t": 2.5, "mirror_ratio": 8.0, "plasma_radius_cm": 18.0, "ne_m3": 1.5e20,
+        "q_beam_unpol": float(p_closed_80["q_beam"]),
+        "p_fus_mw_at_20mw_nbi": p_fus_closed_80,
+        "z_peak_m": float(p_closed_80["z_peak_m"]),
+        "turning_point_peaking_factor": float(p_closed_80["turning_point_peaking_factor"]),
+        "peak_wall_loading_mw_m2_at_20mw_nbi": float(p_closed_80["peak_wall_loading_mw_m2_at_20mw_nbi"]),
+        "tbr_8_nbi_ducts": chry_closed_80_8d["tbr"],
+        "tbr_8_nbi_ducts_sd": chry_closed_80_8d["tbr_sd"],
+        "throat_leakage_8_nbi_ducts": chry_closed_80_8d["plasma_throat_leakage_fraction"],
+        "th229_ci_yr_100pct_duty": med_closed_80["th229_ci_yr_per_mw_fus_in_sleeve"] * p_fus_closed_80,
+        "th229_ci_yr_85pct_duty": med_closed_80["th229_ci_yr_per_mw_fus_in_sleeve_85pct_duty"] * p_fus_closed_80,
+    }
 
     # 20 T REBCO HTS Throat-Coil Shielding & Magnet Lifetime Scan (unpolarized vs spin-polarized!)
     p_fus_unpol = 20.0 * float(p_unpol["q_beam"])
@@ -925,13 +1017,17 @@ def run_study_e_gdt_vns_axial_openmc(
         "sloshing_sweep_150keV_Te2keV": sloshing_sweep,
         "canonical_profile_unpol": p_unpol,
         "canonical_profile_spin_pol": p_pol,
+        "closed_80kev_b2p5t_medical_vns": closed_80kev_medical_vns,
         "openmc_vns_blanket_comparison": {
             "uniform_unpolarized": {**chry_unif, **med_unif},
             "sloshing_unpolarized": {**chry_slosh, **med_slosh},
+            "sloshing_unpolarized_4_nbi_ducts_r15": chry_unpol_4d,
+            "sloshing_unpolarized_8_nbi_ducts_r15": chry_unpol_8d,
             "sloshing_spin_polarized_085": {**chry_pol, **med_pol},
             "sloshing_spin_polarized_with_nbi_ports": chry_pol_2d,
             "sloshing_spin_polarized_4_nbi_ducts_r15": chry_pol_4d,
             "sloshing_spin_polarized_8_nbi_ducts_r15": chry_pol_8d,
+            "nbi_duct_scaling_table_unpol": [chry_slosh, chry_unpol_4d, chry_unpol_8d],
             "nbi_duct_scaling_table": [chry_pol, chry_pol_2d, chry_pol_4d, chry_pol_8d],
             "sloshing_sleeve_concentration_gain_vs_uniform": med_slosh["th230_n2n_per_source_n_10cm_sleeve"]
             / max(med_unif["th230_n2n_per_source_n_10cm_sleeve"], 1e-30),
