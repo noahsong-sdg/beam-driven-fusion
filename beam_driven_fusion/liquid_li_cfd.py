@@ -46,14 +46,7 @@ SIGMA_LI = 0.39               # N / m surface tension
 P_HEADSPACE_VACUUM_PA = 1.0e-3  # Accelerator beamline headspace vacuum pressure [Pa]
 
 
-def liquid_li_vapor_pressure_pa(temp_c: np.ndarray | float) -> np.ndarray:
-    """NIST / Ohse liquid-Li saturation vapor pressure P_sat(T) [Pa].
-
-    log10(P_Pa) = 10.061 - 8023 / T_K (accurate 500-1400 K; 1 atm = 101.3 kPa at ~1342 C;
-    1e-3 Pa accelerator vacuum limit at 341.12 C).
-    """
-    t_k = np.maximum(np.asarray(temp_c, dtype=np.float64) + 273.15, 455.0)
-    return np.power(10.0, 10.061 - 8023.0 / t_k)
+from .constants import liquid_li_vapor_pressure_pa
 
 
 def liquid_li_saturation_temp_c(pressure_pa: np.ndarray | float) -> np.ndarray:

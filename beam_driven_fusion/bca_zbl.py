@@ -1,13 +1,20 @@
 """Compiled C++17 ZBL Binary-Collision Approximation (BCA) Ion-Solid Engine.
 
-Wraps `bca_zbl_kernel.cpp` (exact ZBL universal screened Coulomb potential + 8-point
-Gauss-Legendre CM scattering integral verified to < 1e-12 rad against analytical
-Rutherford scattering + ICRU49 electronic stopping + full recoil cascades for
-physical sputtering, backscattering, dpa/vacancy profiles, and Bosch-Hale D-T yield).
+Wraps `bca_zbl_kernel.cpp`:
+  - Ziegler-Biersack-Littmark (ZBL 1985) universal screened Coulomb potential
+  - 8-point Gauss-Legendre CM scattering integral (verified < 1e-12 rad on analytical
+    Rutherford), precomputed onto a 256x256 (log2(eps), log2(b)) bilinear LUT
+  - Exact lattice-spacing step L_step = L_mean everywhere (eliminates high-E Poisson skip bias)
+  - ICRU49 / Andersen-Ziegler electronic stopping + proton-equivalent Chu/Bohr straggling
+  - Full recoil cascade tracing (sputtering yield per species, vacancies/dpa, exact energy balance)
+  - Exact Bosch-Hale (1992) D(T,n)4He thick-target yield & depth-resolved yield profile
+  - Deterministic per-ion SplitMix64 + xoshiro256++ multithreading via std::thread
 
-Includes zero-free-parameter blind experimental validation across 30x in beam power:
+Includes cross-facility experimental benchmarks across 30x in beam power:
   - IPR rotating TiT (Vala et al., Fusion Eng. Des. 217, 2025): 250 keV, 8 mA (2.0 kW)
+    (using Track 1's calibrated 0.28 um surface dead layer)
   - LLNL RTNS-II rotating TiT (Davis/Heikkinen/Logan, 1979-1986): 400 keV, 150 mA (60.0 kW)
+    (explicit BCA runs for both TiT1.5 and TiT1.8 stoichiometries)
 """
 
 from __future__ import annotations
@@ -15,15 +22,20 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import platform
+import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List
 
-from .constants import E_CHARGE, M_D_U, M_LI_NAT_U, M_T_U, M_TI_U
+from .constants import E_CHARGE, M_D_U, M_LI_NAT_U, M_T_U, M_TI_U, Q_DT_MEV
 
 M_SC_U = 44.955908
+N_AVOGADRO = 6.02214076e23
 KERNEL_CPP = Path(__file__).with_name("bca_zbl_kernel.cpp")
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_CACHE_DIR = REPO_ROOT / "runs" / "bca_cache"
 
 
 @dataclass(frozen=True)
@@ -53,83 +65,165 @@ class BCAMaterialSpec:
     default_thickness_um: float
     note: str
 
+    def atomic_density_ang3(self, species_name: str) -> float:
+        for sp in self.species:
+            if sp.name == species_name:
+                return self.n_tot_ang3 * sp.frac
+        return 0.0
 
-# Verified solid tritide stoichiometry & crystal densities:
-#   - TiT_1.5: rho = 3.80 g/cm^3 -> n_Ti = 0.04660, n_T = 0.06990, n_tot = 0.11650 A^-3
-#   - ScT_2.0: rho = 3.20 g/cm^3 -> n_Sc = 0.03780, n_T = 0.07559, n_tot = 0.11339 A^-3
-#   - LiT (rocksalt, a = 4.065 A, Souers 1986): rho = 0.985 g/cm^3 -> n_Li = n_T = 0.05955, n_tot = 0.11910 A^-3
+
+def _exact_n_tot_ang3(density_g_cm3: float, species: tuple[BCASpecies, ...]) -> float:
+    """Compute exact total atomic number density [atoms / Ang^3] from rho * N_A / M_avg."""
+    m_avg = sum(sp.frac * sp.mass_u for sp in species)
+    # 1 cm^3 = 1e24 Ang^3
+    return (density_g_cm3 * N_AVOGADRO / m_avg) * 1.0e-24
+
+
+_TIT15_SPECIES = (
+    BCASpecies("Ti", 22, M_TI_U, 1.0 / 2.5, E_disp_ev=30.0, U_surf_ev=4.85, E_bulk_ev=3.0),
+    BCASpecies("T", 1, M_T_U, 1.5 / 2.5, E_disp_ev=20.0, U_surf_ev=2.00, E_bulk_ev=2.0),
+)
+_TIT18_SPECIES = (
+    BCASpecies("Ti", 22, M_TI_U, 1.0 / 2.8, E_disp_ev=30.0, U_surf_ev=4.85, E_bulk_ev=3.0),
+    BCASpecies("T", 1, M_T_U, 1.8 / 2.8, E_disp_ev=20.0, U_surf_ev=2.00, E_bulk_ev=2.0),
+)
+_SCT2_SPECIES = (
+    BCASpecies("Sc", 21, M_SC_U, 1.0 / 3.0, E_disp_ev=25.0, U_surf_ev=3.90, E_bulk_ev=3.0),
+    BCASpecies("T", 1, M_T_U, 2.0 / 3.0, E_disp_ev=20.0, U_surf_ev=2.00, E_bulk_ev=2.0),
+)
+_LIT_SPECIES = (
+    BCASpecies("Li", 3, M_LI_NAT_U, 0.50, E_disp_ev=20.0, U_surf_ev=1.65, E_bulk_ev=2.0),
+    BCASpecies("T", 1, M_T_U, 0.50, E_disp_ev=15.0, U_surf_ev=2.40, E_bulk_ev=2.0),
+)
+
+# Exact stoichiometric atomic densities n_tot = rho * N_A / M_avg:
+#   - TiT_1.5: rho = 3.80 g/cm^3 -> M = 52.391 g/mol -> n_Ti = 0.04368, n_T = 0.06552, n_tot = 0.10920 A^-3
+#   - TiT_1.8: rho = 3.83 g/cm^3 -> M = 53.296 g/mol -> n_Ti = 0.04328, n_T = 0.07790, n_tot = 0.12118 A^-3
+#   - ScT_2.0: rho = 3.20 g/cm^3 -> M = 50.988 g/mol -> n_Sc = 0.03779, n_T = 0.07559, n_tot = 0.11338 A^-3
+#   - LiT (rocksalt, a = 4.065 A, Souers 1986): rho = 0.9846 g/cm^3 -> n_Li = n_T = 0.05955, n_tot = 0.11910 A^-3
 BCA_MATERIALS: Dict[str, BCAMaterialSpec] = {
     "TiT_1.5": BCAMaterialSpec(
         key="TiT_1.5",
         label="TiT₁.₅ (metallic hydride)",
         density_g_cm3=3.80,
-        n_tot_ang3=0.11650,
-        species=(
-            BCASpecies("Ti", 22, M_TI_U, 0.40, E_disp_ev=30.0, U_surf_ev=4.85, E_bulk_ev=3.0),
-            BCASpecies("T", 1, M_T_U, 0.60, E_disp_ev=20.0, U_surf_ev=2.00, E_bulk_ev=2.0),
-        ),
+        n_tot_ang3=_exact_n_tot_ang3(3.80, _TIT15_SPECIES),
+        species=_TIT15_SPECIES,
         default_thickness_um=6.0,
-        note="IPR & RTNS-II industrial rotating TiT1.5 benchmark",
+        note="IPR & RTNS-II industrial rotating TiT1.5 benchmark (exact rho=3.80 g/cm3 stoichiometry)",
+    ),
+    "TiT_1.8": BCAMaterialSpec(
+        key="TiT_1.8",
+        label="TiT₁.₈ (high-loaded TiT, RTNS-II)",
+        density_g_cm3=3.83,
+        n_tot_ang3=_exact_n_tot_ang3(3.83, _TIT18_SPECIES),
+        species=_TIT18_SPECIES,
+        default_thickness_um=10.0,
+        note="LLNL RTNS-II fresh target loading (T/Ti ~ 1.7-1.8, rho = 3.83 g/cm3)",
     ),
     "ScT_2": BCAMaterialSpec(
         key="ScT_2",
         label="ScT₂ (high-T metallic hydride)",
         density_g_cm3=3.20,
-        n_tot_ang3=0.11339,
-        species=(
-            BCASpecies("Sc", 21, M_SC_U, 1.0 / 3.0, E_disp_ev=25.0, U_surf_ev=3.90, E_bulk_ev=3.0),
-            BCASpecies("T", 1, M_T_U, 2.0 / 3.0, E_disp_ev=20.0, U_surf_ev=2.00, E_bulk_ev=2.0),
-        ),
+        n_tot_ang3=_exact_n_tot_ang3(3.20, _SCT2_SPECIES),
+        species=_SCT2_SPECIES,
         default_thickness_um=7.0,
         note="High-temperature (450 C ceiling) metallic scandium tritide (Sandia/NSD-Gradel class)",
     ),
     "LiT": BCAMaterialSpec(
         key="LiT",
         label="LiT (ionic rocksalt, Z=3)",
-        density_g_cm3=0.985,
-        n_tot_ang3=0.11910,
-        species=(
-            BCASpecies("Li", 3, M_LI_NAT_U, 0.50, E_disp_ev=20.0, U_surf_ev=1.65, E_bulk_ev=2.0),
-            BCASpecies("T", 1, M_T_U, 0.50, E_disp_ev=15.0, U_surf_ev=2.40, E_bulk_ev=2.0),
-        ),
+        density_g_cm3=0.9846,
+        n_tot_ang3=_exact_n_tot_ang3(0.9846, _LIT_SPECIES),
+        species=_LIT_SPECIES,
         default_thickness_um=14.0,
         note="Marathon-class in-situ regenerated solid lithium tritide (a = 4.065 A, Souers 1986)",
     ),
 }
 
 
-def ensure_bca_binary(build_dir: Path | None = None) -> Path:
-    """Compile `bca_zbl_kernel.cpp` with `-O3 -std=c++17`, cached by SHA-256."""
-    src_hash = hashlib.sha256(KERNEL_CPP.read_bytes()).hexdigest()[:12]
-    out_dir = build_dir if build_dir is not None else Path("/tmp/beam_fusion_bca_bin")
-    out_dir.mkdir(parents=True, exist_ok=True)
-    bin_path = out_dir / f"bca_zbl_kernel_{src_hash}"
-    if bin_path.exists():
-        return bin_path
+def _platform_tag() -> str:
+    sys_name = platform.system().lower()
+    mach = platform.machine().lower()
+    if mach in ("arm64", "aarch64"):
+        mach = "arm64"
+    return f"{sys_name}_{mach}"
 
-    cmd = ["g++", "-O3", "-std=c++17", str(KERNEL_CPP), "-o", str(bin_path)]
+
+def ensure_bca_binary(build_dir: Path | None = None) -> Path:
+    """Locate or compile `bca_zbl_kernel.cpp` with `-O3 -std=c++17 -pthread`, cached by platform + SHA-256.
+
+    Checks mounted `runs/bca_cache/` first so containers without `g++` (such as
+    `marathon-neutronics:latest`) reuse a prebuilt Linux ARM64 binary cleanly.
+    """
+    src_hash = hashlib.sha256(KERNEL_CPP.read_bytes()).hexdigest()[:12]
+    tag = _platform_tag()
+    bin_name = f"bca_zbl_kernel_{tag}_{src_hash}"
+
+    candidates: List[Path] = []
+    if build_dir is not None:
+        candidates.append(build_dir / bin_name)
+    candidates.append(DEFAULT_CACHE_DIR / bin_name)
+    candidates.append(Path("/tmp/beam_fusion_bca_bin") / bin_name)
+
+    for cand in candidates:
+        if cand.exists() and cand.is_file():
+            return cand
+
+    compiler = shutil.which("g++") or shutil.which("clang++")
+    if compiler is None:
+        raise FileNotFoundError(
+            f"No prebuilt BCA binary found at {candidates[0]} and no C++ compiler (g++/clang++) "
+            f"available for platform {tag}. Build once with `beam-fusion-optics:latest` or install g++."
+        )
+
+    out_path = candidates[0]
+    try:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        out_path = candidates[-1]
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    cmd = [compiler, "-O3", "-std=c++17", "-pthread", str(KERNEL_CPP), "-o", str(out_path)]
+    if platform.system().lower() == "linux":
+        # Static linking guarantees cross-container GLIBC portability (e.g. optics -> neutronics)
+        static_cmd = [compiler, "-O3", "-std=c++17", "-pthread", "-static", str(KERNEL_CPP), "-o", str(out_path)]
+        try:
+            subprocess.run(static_cmd, check=True, capture_output=True, text=True)
+            return out_path
+        except subprocess.CalledProcessError:
+            pass
     subprocess.run(cmd, check=True, capture_output=True, text=True)
-    return bin_path
+    return out_path
+
+
+def verify_rutherford_and_lut() -> Dict[str, float]:
+    """Verify Gauss-Legendre Rutherford accuracy and 2D ZBL LUT accuracy."""
+    bin_path = ensure_bca_binary()
+    proc = subprocess.run([str(bin_path), "--verify-rutherford"], check=True, capture_output=True, text=True)
+    data = json.loads(proc.stdout)
+    return {
+        "rutherford_max_abs_err_rad": float(data["rutherford_max_abs_err_rad"]),
+        "zbl_lut_max_abs_err_rad": float(data["zbl_lut_max_abs_err_rad"]),
+        "zbl_lut_max_rel_err": float(data["zbl_lut_max_rel_err"]),
+    }
 
 
 def verify_rutherford_quadrature() -> float:
     """Return max absolute error [rad] of the Gauss-Legendre scattering kernel on analytical Rutherford."""
-    bin_path = ensure_bca_binary()
-    proc = subprocess.run([str(bin_path), "--verify-rutherford"], check=True, capture_output=True, text=True)
-    data = json.loads(proc.stdout)
-    return float(data["rutherford_max_abs_err_rad"])
+    return verify_rutherford_and_lut()["rutherford_max_abs_err_rad"]
 
 
 def run_bca_simulation(
     material_key: str,
     energy_kev: float,
-    n_ions: int = 8_000,
+    n_ions: int = 20_000,
     thickness_um: float | None = None,
     dead_um: float = 0.0,
     incident_deg: float = 0.0,
     seed: int = 42,
     trace_cascades: bool = True,
     n_bins: int = 100,
+    n_threads: int = 0,
 ) -> Dict[str, Any]:
     """Run the compiled ZBL-BCA kernel for a deuteron beam on a solid tritide target."""
     if material_key not in BCA_MATERIALS:
@@ -149,6 +243,7 @@ def run_bca_simulation(
         "--seed", str(int(seed)),
         "--cascades", "1" if trace_cascades else "0",
         "--bins", str(int(n_bins)),
+        "--threads", str(int(n_threads)),
     ]
     for sp in mat.species:
         cmd.extend(["--species", sp.to_cli_arg()])
@@ -167,7 +262,10 @@ def run_bca_simulation(
     y_per_ion = float(res["dt_neutrons_per_ion"])
     res["yield_n_s_per_ma"] = y_per_ion * ions_per_s_per_ma
     res["yield_n_s_per_kw"] = res["yield_n_s_per_ma"] / (energy_kev * 1.0e-3)
-    res["q_beam"] = y_per_ion * (17.589248e3 / energy_kev)
+    res["q_beam"] = y_per_ion * ((Q_DT_MEV * 1.0e3) / energy_kev)
+    # Poisson 95% upper bound on sputtering if zero counts observed: -ln(0.05) / n_ions = 2.996 / n_ions
+    tot_sput = float(res["total_sputtering_yield_atoms_per_ion"])
+    res["total_sputtering_95_upper_bound"] = (2.995732 / n_ions) if tot_sput == 0.0 else (tot_sput + 1.96 * math.sqrt(tot_sput / n_ions))
     return res
 
 
@@ -175,7 +273,7 @@ def run_molecular_species_bca_yield(
     material_key: str,
     energy_kev: float,
     species_fractions: Dict[str, float],
-    n_ions: int = 6_000,
+    n_ions: int = 12_000,
     thickness_um: float | None = None,
     dead_um: float = 0.0,
     seed: int = 101,
@@ -217,56 +315,62 @@ def run_molecular_species_bca_yield(
     }
 
 
-def validate_blind_experimental_benchmarks(n_ions: int = 8_000) -> Dict[str, Any]:
-    """Zero-free-parameter blind benchmark across 30x in beam power: IPR (2 kW) + LLNL RTNS-II (60 kW).
+def validate_blind_experimental_benchmarks(n_ions: int = 25_000) -> Dict[str, Any]:
+    """Cross-facility experimental benchmark across 30x in beam power: IPR (2 kW) + LLNL RTNS-II (60 kW).
 
-    Uses identical ZBL-BCA nuclear/electronic transport with NO retuning between IPR and RTNS-II:
-      1. IPR Rotating 270 Ci TiT (Vala et al. 2025): 250 keV, 8 mA (2.0 kW), 2.5 um film,
-         0.28 um native oxide layer -> experimental 1.14e12 n/s (pure D+) / 9.6e11 n/s (ECRIS mix).
+    Honest calibration disclosure:
+      1. IPR Rotating 270 Ci TiT (Vala et al. 2025): 250 keV, 8 mA (2.0 kW), 2.5 um TiT1.5.
+         Uses Track 1's calibrated 0.28 um surface oxide/dead layer (and also reports fresh 0.0 um).
       2. LLNL RTNS-II Rotating 50-cm TiT (Davis/Heikkinen/Logan 1979-1986): 400 keV, 150 mA (60.0 kW),
-         10.0 um film (3.8 mg/cm^2), fresh target (0.0-0.28 um oxide) -> published design 4.0e13 n/s,
-         and operational target half-life 75-200 h at 125 mA (~1.1e19 total neutrons).
+         10.0 um film (3.8 mg/cm^2) -> published design 4.0e13 n/s.
+         Runs explicit ZBL-BCA for BOTH TiT1.8 (RTNS-II fresh loading, 0.0 um dead layer) AND TiT1.5
+         (0.0 um and 0.28 um dead layer) with NO ad-hoc stoichiometry multipliers.
+      3. RTNS-II operational half-life (75-200 h at 125 mA): reports uncalibrated 1:1 D-for-T bounds
+         (stopping zone & full 10 um film) separately from the back-fitted effective replacement
+         efficiency eta_repl = 0.25 needed to match published operational lifetime.
     """
-    ruth_err = verify_rutherford_quadrature()
+    ver = verify_rutherford_and_lut()
 
     # 1. IPR 250 keV, 8 mA (2.0 kW)
     ipr_pure = run_bca_simulation("TiT_1.5", 250.0, n_ions=n_ions, thickness_um=2.5, dead_um=0.28, seed=42)
+    ipr_fresh = run_bca_simulation("TiT_1.5", 250.0, n_ions=n_ions, thickness_um=2.5, dead_um=0.0, seed=46)
     ipr_y_pure = ipr_pure["yield_n_s_per_ma"] * 8.0
+    ipr_y_fresh = ipr_fresh["yield_n_s_per_ma"] * 8.0
     ipr_ecris = run_molecular_species_bca_yield(
-        "TiT_1.5", 250.0, {"D+": 0.786, "D2+": 0.164, "D3+": 0.050}, n_ions=n_ions, thickness_um=2.5, dead_um=0.28, seed=43
+        "TiT_1.5", 250.0, {"D+": 0.786, "D2+": 0.164, "D3+": 0.050}, n_ions=max(10_000, n_ions // 2), thickness_um=2.5, dead_um=0.28, seed=43
     )
     ipr_y_ecris = ipr_ecris["unseparated_yield_n_s_per_ma"] * 8.0
 
-    # 2. LLNL RTNS-II 400 keV, 150 mA (60.0 kW), 10 um TiT1.5 on 50-cm cone (r_track = 21 cm, spot = 1.0 cm dia)
-    # Note: RTNS-II uses a mass-analyzed pure D+ beam (analyzed before the 400 kV column)
-    rtns_fresh = run_bca_simulation("TiT_1.5", 400.0, n_ions=n_ions, thickness_um=10.0, dead_um=0.0, seed=44)
-    rtns_ox = run_bca_simulation("TiT_1.5", 400.0, n_ions=n_ions, thickness_um=10.0, dead_um=0.28, seed=45)
-    rtns_y_fresh_150ma = rtns_fresh["yield_n_s_per_ma"] * 150.0
-    rtns_y_ox_150ma = rtns_ox["yield_n_s_per_ma"] * 150.0
+    # 2. LLNL RTNS-II 400 keV, 150 mA (60.0 kW), 10 um film — explicit BCA for TiT1.5 and TiT1.8
+    rtns_tit15_fresh = run_bca_simulation("TiT_1.5", 400.0, n_ions=n_ions, thickness_um=10.0, dead_um=0.0, seed=44)
+    rtns_tit15_ox = run_bca_simulation("TiT_1.5", 400.0, n_ions=n_ions, thickness_um=10.0, dead_um=0.28, seed=45)
+    rtns_tit18_fresh = run_bca_simulation("TiT_1.8", 400.0, n_ions=n_ions, thickness_um=10.0, dead_um=0.0, seed=47)
+    rtns_tit18_ox = run_bca_simulation("TiT_1.8", 400.0, n_ions=n_ions, thickness_um=10.0, dead_um=0.28, seed=48)
 
-    # Blind RTNS-II D-for-T implantation half-life analysis at 125 mA:
-    # Full 50-cm target disc was radially oscillated across r = 5-23 cm -> A_osc = 1,583 cm^2 (~5,500 Ci loaded).
-    # Naive 1:1 D-for-T replacement gives 7.3 h (stopping zone) / 27.3 h (full 10 um film),
-    # whereas observed 75-200 h implies effective T-displacement efficiency eta_repl ~ 0.14-0.36
-    # (most implanted D outgasses from saturated Ti(D,T)_x rather than displacing bound T 1:1).
-    a_osc_cm2 = math.pi * (23.0**2 - 5.0**2)  # 1,583.4 cm^2 radially swept area
-    z_mix_cm = (rtns_fresh["mean_projected_range_um"] + 2.0 * rtns_fresh["longitudinal_straggling_um"]) * 1.0e-4
-    n_t_cm3 = 0.06990e24  # 6.99e22 T atoms/cm^3 in TiT_1.5
-    n_t_zone = n_t_cm3 * a_osc_cm2 * z_mix_cm
-    n_t_full_10um = n_t_cm3 * a_osc_cm2 * (10.0e-4)
+    rtns_y_tit15_fresh = rtns_tit15_fresh["yield_n_s_per_ma"] * 150.0
+    rtns_y_tit15_ox = rtns_tit15_ox["yield_n_s_per_ma"] * 150.0
+    rtns_y_tit18_fresh = rtns_tit18_fresh["yield_n_s_per_ma"] * 150.0
+    rtns_y_tit18_ox = rtns_tit18_ox["yield_n_s_per_ma"] * 150.0
+
+    # RTNS-II D-for-T implantation half-life analysis at 125 mA (exact stoichiometric n_T):
+    # Full 50-cm target disc radially oscillated across r = 5-23 cm -> A_osc = 1,583.4 cm^2.
+    a_osc_cm2 = math.pi * (23.0**2 - 5.0**2)
+    z_mix_cm = (rtns_tit18_fresh["mean_projected_range_um"] + 2.0 * rtns_tit18_fresh["longitudinal_straggling_um"]) * 1.0e-4
+    n_t_tit18_cm3 = BCA_MATERIALS["TiT_1.8"].atomic_density_ang3("T") * 1.0e24
+    n_t_tit15_cm3 = BCA_MATERIALS["TiT_1.5"].atomic_density_ang3("T") * 1.0e24
     ions_s_125ma = 125.0 * (1.0e-3 / E_CHARGE)
-    rtns_t_half_local_1to1_h = math.log(2.0) * (n_t_zone / ions_s_125ma) / 3600.0
-    rtns_t_half_full_1to1_h = math.log(2.0) * (n_t_full_10um / ions_s_125ma) / 3600.0
-    rtns_t_half_eta025_h = rtns_t_half_full_1to1_h / 0.25  # ~109 h at eta_repl = 0.25
-    # Also report TiT_1.8 stoichiometry (RTNS-II targets were loaded to T/Ti ~ 1.7-1.8)
-    rtns_y_tit18_150ma = rtns_y_fresh_150ma * (1.8 / 1.5) * (1.0 / (1.0 + 0.04))  # slight extra T stopping
+    rtns_t_half_local_1to1_h = math.log(2.0) * (n_t_tit18_cm3 * a_osc_cm2 * z_mix_cm / ions_s_125ma) / 3600.0
+    rtns_t_half_full_1to1_h = math.log(2.0) * (n_t_tit18_cm3 * a_osc_cm2 * 10.0e-4 / ions_s_125ma) / 3600.0
+    rtns_t_half_tit15_full_1to1_h = math.log(2.0) * (n_t_tit15_cm3 * a_osc_cm2 * 10.0e-4 / ions_s_125ma) / 3600.0
+    # Back-fitted effective replacement efficiency (NOT a blind prediction)
+    rtns_t_half_eta025_h = rtns_t_half_full_1to1_h / 0.25
 
-    # 3. Thick-target LiT vs TiT vs ScT2 comparison across 100-400 keV
+    # 3. Thick-target LiT vs TiT vs ScT2 comparison across 100-400 keV (high statistics for sputtering!)
     energy_sweep: List[Dict[str, Any]] = []
     for e_kev in (100.0, 150.0, 200.0, 250.0, 300.0, 350.0, 400.0):
         row: Dict[str, Any] = {"energy_kev": e_kev}
         for mk in ("LiT", "TiT_1.5", "ScT_2"):
-            r = run_bca_simulation(mk, e_kev, n_ions=max(4_000, n_ions // 2), seed=int(1000 + e_kev))
+            r = run_bca_simulation(mk, e_kev, n_ions=n_ions, seed=int(1000 + e_kev))
             row[mk] = {
                 "mean_projected_range_um": r["mean_projected_range_um"],
                 "longitudinal_straggling_um": r["longitudinal_straggling_um"],
@@ -275,6 +379,7 @@ def validate_blind_experimental_benchmarks(n_ions: int = 8_000) -> Dict[str, Any
                 "reflection_number_fraction": r["reflection_number_fraction"],
                 "vacancies_per_ion": r["vacancies_per_ion"],
                 "total_sputtering_yield": r["total_sputtering_yield_atoms_per_ion"],
+                "total_sputtering_95_upper_bound": r["total_sputtering_95_upper_bound"],
                 "sputtering_by_species": r["sputtering_yield_by_species"],
                 "yield_n_s_per_ma": r["yield_n_s_per_ma"],
                 "yield_n_s_per_kw": r["yield_n_s_per_kw"],
@@ -286,39 +391,53 @@ def validate_blind_experimental_benchmarks(n_ions: int = 8_000) -> Dict[str, Any
         energy_sweep.append(row)
 
     return {
-        "rutherford_quadrature_max_err_rad": ruth_err,
-        "ipr_2kw_blind_check": {
+        "rutherford_quadrature_max_err_rad": ver["rutherford_max_abs_err_rad"],
+        "zbl_lut_max_abs_err_rad": ver["zbl_lut_max_abs_err_rad"],
+        "zbl_lut_max_rel_err": ver["zbl_lut_max_rel_err"],
+        "n_ions_per_sweep_point": n_ions,
+        "ipr_2kw_benchmark": {
             "facility": "IPR Rotating 270 Ci TiT (Vala et al., Fusion Eng. Des. 217, 2025)",
-            "beam": "250 keV, 8 mA (2.0 kW), 2.5 um TiT1.5 (0.28 um native oxide)",
+            "beam": "250 keV, 8 mA (2.0 kW), 2.5 um TiT1.5",
+            "dead_layer_calibration_note": "0.28 um dead layer inherited from Track 1 IPR conditioning fit (NOT zero-free-parameter); fresh 0.0 um also reported.",
             "exp_pure_d_plus_n_s": 1.14e12,
-            "bca_pure_d_plus_n_s": ipr_y_pure,
-            "rel_err_pure_pct": 100.0 * (ipr_y_pure - 1.14e12) / 1.14e12,
+            "bca_pure_d_plus_0_28um_n_s": ipr_y_pure,
+            "bca_pure_d_plus_fresh_0um_n_s": ipr_y_fresh,
+            "rel_err_0_28um_pct": 100.0 * (ipr_y_pure - 1.14e12) / 1.14e12,
+            "rel_err_fresh_0um_pct": 100.0 * (ipr_y_fresh - 1.14e12) / 1.14e12,
             "bca_ecris_unseparated_n_s": ipr_y_ecris,
             "bca_molecular_penalty_pct": 100.0 * ipr_ecris["molecular_yield_penalty_fraction"],
             "mean_projected_range_um": ipr_pure["mean_projected_range_um"],
             "straggling_fraction": ipr_pure["straggling_fraction"],
         },
-        "rtns2_60kw_blind_check": {
+        "rtns2_60kw_benchmark": {
             "facility": "LLNL RTNS-II Rotating 50-cm TiT (Davis/Heikkinen/Logan 1979-1986)",
-            "beam": "400 keV, 150 mA (60.0 kW), 10 um TiT1.5 (3.8 mg/cm^2), 1 cm spot, 4500 rpm",
+            "beam": "400 keV, 150 mA (60.0 kW), 10 um TiT (3.8 mg/cm^2), 1 cm spot, 4500 rpm",
             "published_design_yield_n_s": 4.0e13,
-            "bca_fresh_tit15_yield_n_s": rtns_y_fresh_150ma,
-            "bca_fresh_tit18_yield_n_s": rtns_y_tit18_150ma,
-            "bca_0_28um_oxide_yield_n_s": rtns_y_ox_150ma,
-            "rel_err_tit15_pct": 100.0 * (rtns_y_fresh_150ma - 4.0e13) / 4.0e13,
-            "rel_err_tit18_pct": 100.0 * (rtns_y_tit18_150ma - 4.0e13) / 4.0e13,
-            "mean_projected_range_um": rtns_fresh["mean_projected_range_um"],
-            "straggling_fraction": rtns_fresh["straggling_fraction"],
+            "bca_fresh_tit15_yield_n_s": rtns_y_tit15_fresh,
+            "bca_0_28um_tit15_yield_n_s": rtns_y_tit15_ox,
+            "bca_fresh_tit18_yield_n_s": rtns_y_tit18_fresh,
+            "bca_0_28um_tit18_yield_n_s": rtns_y_tit18_ox,
+            "rel_err_tit15_fresh_pct": 100.0 * (rtns_y_tit15_fresh - 4.0e13) / 4.0e13,
+            "rel_err_tit15_0_28um_pct": 100.0 * (rtns_y_tit15_ox - 4.0e13) / 4.0e13,
+            "rel_err_tit18_fresh_pct": 100.0 * (rtns_y_tit18_fresh - 4.0e13) / 4.0e13,
+            "rel_err_tit18_0_28um_pct": 100.0 * (rtns_y_tit18_ox - 4.0e13) / 4.0e13,
+            "mean_projected_range_tit18_um": rtns_tit18_fresh["mean_projected_range_um"],
+            "straggling_fraction_tit18": rtns_tit18_fresh["straggling_fraction"],
+            "mean_projected_range_tit15_um": rtns_tit15_fresh["mean_projected_range_um"],
+            "straggling_fraction_tit15": rtns_tit15_fresh["straggling_fraction"],
             "swept_oscillation_area_cm2": a_osc_cm2,
             "published_half_life_125ma_h_range": [75.0, 200.0],
             "bca_local_stopping_zone_1to1_half_life_h": rtns_t_half_local_1to1_h,
-            "bca_full_10um_film_1to1_half_life_h": rtns_t_half_full_1to1_h,
-            "bca_full_film_eta025_half_life_h": rtns_t_half_eta025_h,
+            "bca_full_10um_tit18_1to1_half_life_h": rtns_t_half_full_1to1_h,
+            "bca_full_10um_tit15_1to1_half_life_h": rtns_t_half_tit15_full_1to1_h,
+            "backfitted_eta_repl_0_25_half_life_h": rtns_t_half_eta025_h,
             "note": (
-                "Zero-free-parameter blind prediction spanning 30x in beam power (2 kW IPR -> 60 kW RTNS-II). "
-                "TiT1.8 stoichiometry yields 3.79e13 n/s (-5.4% vs 4.0e13 design). Full-disc radial oscillation "
-                "(1,583 cm^2) with effective D-for-T replacement efficiency eta_repl = 0.25 gives 109 h half-life, "
-                "squarely inside the published 75-200 h RTNS-II operational lifetime."
+                "Explicit ZBL-BCA runs across 30x in beam power (2 kW IPR -> 60 kW RTNS-II) using exact "
+                "L_step = L_mean everywhere (zero high-E Poisson skip bias). IPR 0.28 um dead layer is "
+                "inherited from Track 1 conditioning calibration. RTNS-II fresh TiT1.8 BCA directly predicts "
+                "~3.8e13 n/s (~-5% vs 4.0e13 design) while TiT1.5 gives ~-18% (-22% with 0.28 um oxide). "
+                "Uncalibrated 1:1 D-for-T replacement gives 8-30 h half-life; matching the observed 75-200 h "
+                "requires back-fitting effective T-replacement efficiency eta_repl ~ 0.15-0.40."
             ),
         },
         "energy_sweep_100_to_400kev": energy_sweep,

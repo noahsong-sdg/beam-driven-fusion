@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Assemble Novel Studies A-E into docs/novel_studies_report.json and render 6 figures."""
+"""Assemble Novel Studies A-F into docs/novel_studies_report.json and render 8 figures."""
 
 from __future__ import annotations
 

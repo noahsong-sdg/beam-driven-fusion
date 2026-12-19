@@ -24,6 +24,7 @@ import h5py
 import numpy as np
 
 from .constants import (
+    AMU_KG,
     E_CHARGE,
     KEV_TO_J,
     M_D_U,
@@ -172,7 +173,7 @@ def make_liquid_li_target(
     # Liquid Li density correlation [kg/m^3]: rho(T_K) = 562 - 0.100 * T_K
     t_k = temperature_c + 273.15
     rho_kg_m3 = max(400.0, 562.0 - 0.100 * t_k)
-    n_li = (rho_kg_m3 / (M_LI_NAT_U * 1.660539e-27)) * (1.0 - tritium_atomic_fraction)
+    n_li = (rho_kg_m3 / (M_LI_NAT_U * AMU_KG)) * (1.0 - tritium_atomic_fraction)
     species = [TargetSpecies("Li", 3, M_LI_NAT_U, n_li, is_tritium=False)]
     if tritium_atomic_fraction > 0.0:
         n_t = n_li * (tritium_atomic_fraction / max(1e-6, 1.0 - tritium_atomic_fraction))

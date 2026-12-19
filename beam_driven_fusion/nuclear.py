@@ -108,16 +108,24 @@ _ICRU49_ELECTRONIC_COEFF = {
     1:  (1.440, 242.6,  12000.0, 0.1159),    # H / D / T (gas/molecular)
     3:  (1.600, 725.6,   3013.0, 0.04578),   # Li
     8:  (2.652, 1920.0,  2000.0, 0.02230),   # O (NIST PSTAR / ICRU49)
+    21: (5.610, 4930.0,   610.0, 0.01008),   # Sc (I = 216 eV; synced with bca_zbl_kernel.cpp)
     22: (5.496, 5165.0,   568.5, 0.009474),  # Ti (Geant4 / NIST PSTAR)
+    23: (5.220, 5400.0,   530.0, 0.00890),   # V (synced with bca_zbl_kernel.cpp)
     29: (4.175, 6789.0,   319.5, 0.007452),  # Cu (Geant4 / NIST PSTAR)
+    42: (6.700, 9850.0,   240.0, 0.00514),   # Mo (synced with bca_zbl_kernel.cpp)
+    74: (8.200, 17350.0,  145.0, 0.00300),   # W (synced with bca_zbl_kernel.cpp)
 }
 
 _DEFAULT_MASS_U = {
     1: M_T_U,
     3: M_LI_NAT_U,
     8: M_O_U,
+    21: 44.955908,
     22: M_TI_U,
+    23: 50.9415,
     29: M_CU_U,
+    42: 95.95,
+    74: 183.84,
 }
 
 

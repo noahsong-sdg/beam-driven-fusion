@@ -98,3 +98,15 @@ def trapz(y, x):
     if fn is None:
         fn = getattr(np, "trapz")
     return fn(y, x)
+
+
+def liquid_li_vapor_pressure_pa(temp_c):
+    """NIST / Ohse metallic liquid-Li saturation vapor pressure P_sat(T) [Pa].
+
+    log10(P_Pa) = 10.061 - 8023 / T_K (accurate 500-1400 K; 1e-3 Pa accelerator
+    vacuum limit at 341.12 C).
+    """
+    import numpy as np
+
+    t_k = np.maximum(np.asarray(temp_c, dtype=np.float64) + 273.15, 455.0)
+    return np.power(10.0, 10.061 - 8023.0 / t_k)

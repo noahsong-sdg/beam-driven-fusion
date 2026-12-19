@@ -9,9 +9,10 @@ Two industrial OpenMC 0.16 studies driven by real 6D beam-target FileSources:
      coupled `heating` and `heating-local`), and medical Mo-99 yield [6-day Ci/batch] with 1-sigma errors.
 2. Coupled neutron-photon (n-gamma) biological bunker shielding with official OpenMC
    ICRP-116 AP effective dose coefficients across layered borated-PE + concrete (40-200 cm) + Pb walls:
-   - Deterministic spherical exponential `openmc.WeightWindows` variance reduction for BOTH
-     neutrons and secondary capture photons to achieve low-variance (<5-10% 1-sigma) exterior
-     dose tallies even through 160-200 cm of concrete.
+   - Two-stage OpenMC 0.16 native MAGIC `WeightWindowGenerator` (seeded by analytical 2-group
+     exponential WWs for neutrons `[0, 1e5, 2e7]` eV and 3-group photons `[0, 5e5, 2e6, 1e7]` eV,
+     then frozen for unbiased production batches) to achieve low-variance exterior dose tallies
+     through 160-200 cm of concrete.
    - Deep-zone hardened concrete TVL fit (80-200 cm) and exact spherical `(r_0 / r(x))^2`
      geometric attenuation solver for occupational (10 uSv/hr) and public (0.5 uSv/hr) limits.
 """
@@ -575,13 +576,72 @@ def run_shine_hybrid_and_bunker(
         ]
         t_prof_p.scores = ["flux"]
 
+        # Stage 1 (conc >= 120 cm): OpenMC 0.16 native MAGIC WeightWindowGenerator seeded from
+        # analytical 2-group WWs, producing frozen `weight_windows.h5` for unbiased Stage-2 production.
+        init_wws = _build_bunker_weight_windows(r0, r1, r2, r3, r4, max_split=8)
+        ww_mesh = init_wws[0].mesh
+        if conc_cm >= 120.0:
+            wwg_dir = bdir / "wwg"
+            wwg_dir.mkdir(exist_ok=True)
+            st_wwg = openmc.Settings()
+            st_wwg.run_mode = "fixed source"
+            st_wwg.batches = 10
+            st_wwg.particles = 5_000
+            st_wwg.photon_transport = True
+            st_wwg.source = openmc.FileSource(str(src_h5))
+            st_wwg.weight_windows = init_wws
+            st_wwg.weight_windows_on = True
+            st_wwg.weight_window_generators = [
+                openmc.WeightWindowGenerator(
+                    mesh=ww_mesh,
+                    energy_bounds=[0.0, 1.0e5, 2.0e7],
+                    particle_type="neutron",
+                    method="magic",
+                    max_realizations=10,
+                    update_interval=2,
+                    on_the_fly=True,
+                ),
+                openmc.WeightWindowGenerator(
+                    mesh=ww_mesh,
+                    energy_bounds=[0.0, 5.0e5, 2.0e6, 1.0e7],
+                    particle_type="photon",
+                    method="magic",
+                    max_realizations=10,
+                    update_interval=2,
+                    on_the_fly=True,
+                ),
+            ]
+            openmc.Model(geometry=geom_b, materials=mats_b, settings=st_wwg).run(
+                cwd=str(wwg_dir), output=False
+            )
+            all_wws = list(openmc.WeightWindowsList.from_hdf5(str(wwg_dir / "weight_windows.h5")))
+            # Keep only the 2 newly generated MAGIC WeightWindows (not the 2 initial seeds!)
+            prod_wws = all_wws[-2:]
+            for w in prod_wws:
+                lb = np.asarray(w.lower_ww_bounds, dtype=float).copy()
+                # Replace any zero/tiny bins with smooth floor & prevent wasting splits on
+                # low-dose thermal neutrons (<100 keV) or soft Pb-absorbed photons (<500 keV)
+                if w.particle_type == "photon" and lb.shape[-1] == 3:
+                    lb[..., 0] = np.maximum(lb[..., 0], 5.0 * np.minimum(lb[..., 1], lb[..., 2]))
+                elif w.particle_type == "neutron" and lb.shape[-1] == 2:
+                    lb[..., 0] = np.maximum(lb[..., 0], 10.0 * lb[..., 1])
+                pos_min = float(np.min(lb[lb > 0.0])) if np.any(lb > 0.0) else 1.0e-6
+                lb = np.where(lb > 0.0, lb, pos_min)
+                lb = np.maximum(lb, 1.0e-7)
+                w.lower_ww_bounds = lb
+                w.upper_ww_bounds = 5.0 * lb
+                w.survival_ratio = 3.0
+                w.max_split = 5
+        else:
+            prod_wws = init_wws
+
         st_b = openmc.Settings()
         st_b.run_mode = "fixed source"
         st_b.batches = 20
         st_b.particles = 8_000 if conc_cm >= 120.0 else 6_000
         st_b.photon_transport = True
         st_b.source = openmc.FileSource(str(src_h5))
-        st_b.weight_windows = _build_bunker_weight_windows(r0, r1, r2, r3, r4)
+        st_b.weight_windows = prod_wws
         st_b.weight_windows_on = True
 
         sp_b = openmc.Model(
@@ -719,17 +779,20 @@ def run_shine_hybrid_and_bunker(
         },
         "bunker_shielding_1e14_ns": {
             "variance_reduction": {
-                "method": "analytical_2group_energy_binned_spherical_weight_windows",
+                "method": "two_stage_openmc_magic_wwg_seeded_by_2group_spherical_ww",
                 "particles": ["neutron", "photon"],
                 "neutron_energy_groups_ev": [0.0, 1.0e5, 2.0e7],
+                "photon_energy_groups_ev": [0.0, 5.0e5, 2.0e6, 1.0e7],
                 "slow_group_weight_multiplier": 20.0,
-                "lambda_n_bpe_cm": 13.0,
+                "lambda_n_bpe_cm": 14.0,
                 "lambda_n_conc_cm": 13.8,
                 "lambda_n_pb_cm": 25.0,
                 "lambda_p_pb_cm": 3.2,
                 "upper_bound_ratio": 5.0,
                 "survival_ratio": 3.0,
-                "max_split": 4,
+                "max_split": 5,
+                "wwg_batches_ge120cm": 10,
+                "wwg_particles_ge120cm": 5_000,
                 "batches": 20,
                 "particles_per_batch_le80cm": 6_000,
                 "particles_per_batch_ge120cm": 8_000,
