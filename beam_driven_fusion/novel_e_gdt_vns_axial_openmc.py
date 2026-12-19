@@ -219,8 +219,7 @@ def solve_sloshing_mirror_axial_profile(
     peaking_factor = float(p_z[peak_idx] / mean_p)
 
     # First-wall 14-MeV neutron wall loading W_n(z) [MW/m^2] at r_fw = 0.25 m for 20 MW NBI
-    # INCLUDING 3D 1/R view-factor smearing AND exact Kulsrud spin-polarized emission factor w_perp(mu):
-    # w_perp(mu) = (1 - p_eff) + 1.5 * p_eff * (1 - mu^2), where 1 - mu^2 = r_fw^2 / (r_fw^2 + (z - z')^2)
+    # INCLUDING 3D 1/R view-factor smearing AND exact Kulsrud (1982) spin-polarized emission factor:
     p_nbi_mw = 20.0
     p_n_mw = 0.80 * q_beam * p_nbi_mw
     r_fw_m = 0.25
@@ -1001,6 +1000,7 @@ def run_study_e_gdt_vns_axial_openmc(
         "tbr_8_nbi_ducts": chry_closed_80_8d["tbr"],
         "tbr_8_nbi_ducts_sd": chry_closed_80_8d["tbr_sd"],
         "throat_leakage_8_nbi_ducts": chry_closed_80_8d["plasma_throat_leakage_fraction"],
+        "radial_duct_leakage_8_nbi_ducts": chry_closed_80_8d["radial_nbi_duct_leakage_fraction"],
         "th229_ci_yr_100pct_duty": med_closed_80["th229_ci_yr_per_mw_fus_in_sleeve"] * p_fus_closed_80,
         "th229_ci_yr_85pct_duty": med_closed_80["th229_ci_yr_per_mw_fus_in_sleeve_85pct_duty"] * p_fus_closed_80,
     }

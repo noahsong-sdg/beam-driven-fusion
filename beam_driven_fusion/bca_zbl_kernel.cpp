@@ -866,10 +866,6 @@ int main(int argc, char** argv) {
                         out.total_edep_nuc_ev += T_ev;
                         if (bidx >= 0 && bidx < n_bins) out.bin_edep_nuc_ev[bidx] += T_ev;
                     }
-                    if (false) {
-                        out.total_edep_nuc_ev += T_ev;
-                        if (bidx >= 0 && bidx < n_bins) out.bin_edep_nuc_ev[bidx] += T_ev;
-                    }
                 }  // particle transport loop
 
                 if (p.E_ev >= 0.0) {

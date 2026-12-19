@@ -11414,7 +11414,8 @@
       "tbr_8_nbi_ducts_sd": 0.001353921365817463,
       "throat_leakage_8_nbi_ducts": 0.06305178571428571,
       "th229_ci_yr_100pct_duty": 77.04913963057878,
-      "th229_ci_yr_85pct_duty": 65.49176868599196
+      "th229_ci_yr_85pct_duty": 65.49176868599196,
+      "radial_duct_leakage_8_nbi_ducts": 0.015594642857142859
     },
     "openmc_vns_blanket_comparison": {
       "uniform_unpolarized": {

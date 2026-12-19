@@ -66,7 +66,7 @@ def build_ifmif_d_li_stripping_spectrum(
       - Dominant Serber breakup / stripping peak centered at E_n ~ 14.5 MeV
         (FWHM ~ 12 MeV, ~62% of yield)
       - High-energy direct-reaction tail extending to ~45 MeV (Q_d,Li = +15.0 MeV
-        kinematic limit ~55 MeV; ~16% of yield above 20 MeV).
+        kinematic limit ~55 MeV; ~23.3% of yield above 20 MeV in this parameterization).
 
     Returns `(e_mev, pdf_norm, frac_gt_20mev_full)` where `pdf_norm` integrates to 1
     over `[0.1, e_max_mev]` and `frac_gt_20mev_full` is the fraction of the full
@@ -237,7 +237,7 @@ def _run_spectrum_shootout_openmc(
                 gt20_frac = frac_dli_gt20
             else:
                 # Th230 JENDL-5 ends at 20.0 MeV -> transport 0.1-19.95 MeV subset and explicitly
-                # report the omitted >20 MeV fraction (~16%) where (n,3n)/(n,4n) channels dominate!
+                # report the omitted >20 MeV fraction (23.3%) where (n,3n)/(n,4n) channels dominate!
                 e_dist = openmc.stats.Tabular(e_dli_20 * 1.0e6, p_dli_20, interpolation="linear-linear")
                 library_truncation_note = (
                     f"JENDL-5.0 Th230 ends at 20.0 MeV; transported 0.1-19.95 MeV portion ({100*(1-frac_dli_gt20):.1f}% of yield). "
@@ -762,7 +762,7 @@ def _build_architecture_frontier(
             "hg198_n2n_equiv_factor": 1.0,
             "th230_n2n_equiv_factor": 1.0,
             "binding_bottleneck": "Polarized NBI ionizer throughput & plasma depolarization lifetime (> tau_sd)",
-            "source_basis": "Verified 2D Fokker-Planck + Study E OpenMC (TBR=1.185 w/ NBI ports)",
+            "source_basis": "Verified 2D Fokker-Planck + Study E OpenMC (TBR=1.202 unpol / 1.221 spin-pol w/ 8 NBI ducts)",
         },
         {
             "key": "sfs_zpinch_ref",

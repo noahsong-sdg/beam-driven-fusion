@@ -288,7 +288,11 @@ def solve_composite_transient_pde(
     dt_flash_contact_c = (t_film_bot_peak_c - t_sub_top_peak_c) - (float(t_bulk[n_film - 1]) - t_sub_top_bulk_c)
     dt_flash_film_c = dt_flash_c - dt_flash_sub_c - dt_flash_contact_c
 
-    # Depth-resolved biaxial thermoelastic stress in the film [MPa]
+    # Depth-resolved biaxial thermoelastic stress in the film [MPa]:
+    # High-cycle (75 Hz, 2.7e5 cycles/h) fatigue ceiling is governed by the transient cyclic flash
+    # stress amplitude `sigma_cyclic_range_mpa`. Any bulk CTE excursion above the 180 C stress-free
+    # reference (`dt_mismatch_bulk`) is identically 0 MPa across all water-cooled drum points
+    # (T_bulk <= 60.3 C); static cooldown residual stress is treated as accommodated prior to cycling.
     creep_relief = 1.0 / (1.0 + math.exp((t_surf_bulk_c - 280.0) / 35.0)) if material_key == "LiT" else 1.0
     dt_mismatch_bulk = max(t_surf_bulk_c - 180.0, 0.0)
     e_biax = (e_mod_pa / (1.0 - nu_f)) * 1.0e-6
