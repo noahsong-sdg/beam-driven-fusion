@@ -273,3 +273,26 @@ def test_saved_study_f_report_contracts():
     assert "GTCC" in r2s["niobium"]["nrc_10cfr61_table1_class_5yr_stationary_disc"]
     assert "Class A" in r2s["tungsten"]["nrc_10cfr61_table1_class_5yr"]
     assert omc["nb1zr_unpatched_control_r2s"]["dose_30cm_mSv_h"]["720h"] < 0.1
+
+
+def test_landmark_rtns2_lifetime_and_cab_sensitivity():
+    """Verify Paper 2 landmark extensions: RTNS-II 80-100 h half-life match & +/-12% CAB invariance."""
+    from beam_driven_fusion.novel_f_landmark_extensions import (
+        benchmark_rtns2_and_ipr_target_lifetime,
+        run_lit_cab_stopping_sensitivity,
+    )
+
+    rtns = benchmark_rtns2_and_ipr_target_lifetime()
+    nom = rtns["rtns2_nominal_10um_eta035"]
+    assert 70.0 <= nom["t_half_h"] <= 110.0, f"RTNS-II nominal half-life out of exp band: {nom['t_half_h']}"
+    assert nom["t_peak_c"] < 160.0
+    # Over-focused 1.5 cm spot must exhibit rapid thermal burn-out (<15 h)
+    burn = rtns["rtns2_model_sweep"][0]
+    assert burn["t_half_h"] < 15.0 and burn["t_peak_c"] > 190.0
+
+    cab = run_lit_cab_stopping_sensitivity()
+    by_s = {round(r["cab_se_scale"], 2): r for r in cab["cases"]}
+    # Lower electronic stopping (0.88x) increases yield; higher stopping (1.12x) decreases yield
+    assert by_s[0.88]["continuous_avg_yield_n_s"] > by_s[1.0]["continuous_avg_yield_n_s"] > by_s[1.12]["continuous_avg_yield_n_s"]
+    # Even at 0.88x CAB stopping, LiT stays well below Fair PVD ScT2/Cu (8.31e13 n/s)
+    assert by_s[0.88]["continuous_avg_yield_n_s"] < 4.5e13
