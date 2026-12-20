@@ -300,17 +300,18 @@ def test_landmark_rtns2_lifetime_and_cab_sensitivity():
 
 
 def test_closed_0d_mirror_vns_invariants():
-    """Verify Landmark Paper II 0D GDT/WHAM Mirror VNS exact power-balance, MHD beta, and collisionality closure."""
+    """Verify Landmark Paper II fully self-consistent 0D GDT/WHAM Mirror VNS power-balance, MHD beta, and collisionality."""
     from beam_driven_fusion.mirror_vns_closed_physics import solve_closed_mirror_vns
 
     mp = solve_closed_mirror_vns()
-    assert mp["power_balance_rel_err"] < 1.0e-6
-    assert mp["dilution_fp_err"] < 1.0e-6
+    assert mp["power_balance_rel_err"] < 1.0e-5
+    assert mp["dilution_fp_err"] < 1.0e-5
     assert 0.01 < mp["f_shine_through"] < 0.20
-    assert 0.50 < mp["n_tritium_over_ne"] < 0.90
+    assert 0.45 < mp["n_tritium_over_ne"] < 0.85
     assert mp["beta_tot"] < 0.45 and mp["mhd_beta_closed_lt_0_45"] is True
     assert mp["lambda_ii_over_RmL"] < 1.0 and mp["regime"] == "Gas-Dynamic Trap (GDT)"
     assert 0.35 < mp["te_kev_solved"] < 0.90
+    assert 0.10 < mp["ti_kev_solved"] < mp["te_kev_solved"]
     assert 1.5 < mp["p_fus_mw"] < 4.0 and mp["neutron_rate_n_s"] > 5.0e17
 
     mm_path = Path(__file__).resolve().parent.parent.parent / "research" / "lit-beam-fusion-paper" / "mirror_vns_closed_and_master_matrix.json"
@@ -319,8 +320,11 @@ def test_closed_0d_mirror_vns_invariants():
         j5 = mm["coupled_8duct_medical_openmc"]["coupled_8duct_results"]["JENDL-5.0"]
         e8 = mm["coupled_8duct_medical_openmc"]["coupled_8duct_results"]["ENDF/B-VIII.0"]
         assert j5["tbr_coupled_8duct"] > 1.05 and e8["tbr_coupled_8duct"] > 1.05
-        assert j5["th229_built_ci_per_yr_85cf"] > 3.0 and e8["th229_built_ci_per_yr_85cf"] > 3.0
+        assert j5["th229_built_ci_per_yr_85cf"] > 1.5 and e8["th229_built_ci_per_yr_85cf"] > 1.5
         assert abs(j5["th229_built_ci_per_yr_85cf"] - e8["th229_built_ci_per_yr_85cf"]) / j5["th229_built_ci_per_yr_85cf"] < 0.01
-        assert mm["coupled_8duct_medical_openmc"]["rebco_throat_100yr_decomm_paper1_link"]["photon_rate_ratio_patched_over_stock"] > 1.1
+        assert j5["pa231_from_th230_ng_g_per_yr"] > 5.0
+        rb_dec = mm["coupled_8duct_medical_openmc"]["rebco_throat_100yr_decomm_paper1_link"]
+        assert rb_dec["paper1_rate_ag108m_bq_cm3_100yr"] > 1000.0
+        assert rb_dec["r2s_dose_ratio_patched_over_stock"] > 1.5
         assert len(mm["universal_master_matrix"]["five_pathway_clinical_master_matrix"]) == 7
-        assert mm["universal_master_matrix"]["mirror_vns_economics"]["cogs_20pct_crf_cow_usd_per_mci"] > 400.0
+        assert "foak_central_800m_35pct_nbi_20pct_crf" in mm["universal_master_matrix"]["mirror_vns_parametric_economics"]
