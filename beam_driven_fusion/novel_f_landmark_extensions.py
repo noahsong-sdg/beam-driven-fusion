@@ -354,9 +354,9 @@ def run_constructive_sct2_th230_blueprint(
         ac225_ci_yr_added_per_yr = th229_ci_yr * TH229_AC225_CI_PER_YR_PER_CI_10D_MILK
         pa231_g_yr = (th232_n2n * y_avg_n_s * sec_yr_85) * (231.036 / AVOGADRO)
         # 10-year irradiation builds 10 * th229_ci_yr of PERMANENT 7,932-yr Th-229 cow!
-        # Annualized facility cost (10% capital recovery over 10 yr -> ~0.163 CRF at 10% WACC, or 0.20 conservative):
+        # Annualized facility cost on identical 20%/yr CRF basis:
         elec_m = ((p_kw * 1e-3) / 0.50) * 8760.0 * 0.85 * 80.0 * 1e-6
-        ann_cost_m = capex_m * 0.163 + opex_m + elec_m
+        ann_cost_m = capex_m * 0.20 + opex_m + elec_m
         cost_per_mci_th229_built = (ann_cost_m * 1e6) / max(th229_ci_yr * 1e3, 1e-9)
         # Cumulative Ac-225 eluted over 10 yr of linear build-up (avg 5.5 yr * C_yr) + 20 yr post-build cow milking = 25.5 yr * C_10yr!
         # For a single 10-yr steady-state cow (1 Ci Th-229 -> 18.36 Ci/yr Ac-225 -> 551 Ci over 30 yr!):
@@ -424,13 +424,21 @@ def run_ra226_n3n_tl208_shielding_uq(
 
     lam_ra224 = math.log(2.0) / (3.6319 * 86400.0)
     lam_pb212 = math.log(2.0) / (10.64 * 3600.0)
-    # 10 d irradiation + 24 h cooling -> Ra-224 and Pb-212/Bi-212/Tl-208 in transient equilibrium (Tl-208 branching = 0.3594)
+    # Exact two-step Bateman equation across 10 d irradiation + 24 h cooling (including EOB Pb-212 inventory!)
+    t_irr_s = 10.0 * 86400.0
+    t_cool_s = 86400.0
     r_n3n_j5 = n3n_per_src * src_rate_n_s  # reactions/s at 1.67 b
-    a_ra224_eob_j5_bq = r_n3n_j5 * (1.0 - math.exp(-lam_ra224 * 10.0 * 86400.0))
-    # At 24 h post-EOB, Pb-212/Bi-212 is at ~94% of Ra-224 activity (transient eq. factor ~1.139 * (1 - exp(-lam_pb*24h)) * exp(-lam_ra*24h))
-    f_24h = (lam_pb212 / (lam_pb212 - lam_ra224)) * (math.exp(-lam_ra224 * 86400.0) - math.exp(-lam_pb212 * 86400.0))
-    a_bi212_j5_bq = a_ra224_eob_j5_bq * f_24h
-    a_tl208_j5_bq = a_bi212_j5_bq * 0.3594  # Exact ENSDF Bi-212 -> Tl-208 alpha branch = 35.94%
+    a_ra224_eob_j5_bq = r_n3n_j5 * (1.0 - math.exp(-lam_ra224 * t_irr_s))
+    a_pb212_eob_j5_bq = r_n3n_j5 * (
+        1.0
+        - (lam_pb212 / (lam_pb212 - lam_ra224)) * math.exp(-lam_ra224 * t_irr_s)
+        + (lam_ra224 / (lam_pb212 - lam_ra224)) * math.exp(-lam_pb212 * t_irr_s)
+    )
+    a_pb212_24h_j5_bq = (
+        a_pb212_eob_j5_bq * math.exp(-lam_pb212 * t_cool_s)
+        + a_ra224_eob_j5_bq * (lam_pb212 / (lam_pb212 - lam_ra224)) * (math.exp(-lam_ra224 * t_cool_s) - math.exp(-lam_pb212 * t_cool_s))
+    )
+    a_tl208_j5_bq = a_pb212_24h_j5_bq * 0.3594  # Exact ENSDF Bi-212 -> Tl-208 alpha branch = 35.94%
     # O'Connor & Perkin (1960) experimental 0.53 b vs JENDL-5.0 1.67 b -> scale = 0.53 / 1.67 = 0.3174
     exp_scale = 0.53 / 1.67
     a_tl208_exp_bq = a_tl208_j5_bq * exp_scale

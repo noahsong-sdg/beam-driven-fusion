@@ -322,4 +322,5 @@ def test_closed_0d_mirror_vns_invariants():
         assert j5["th229_built_ci_per_yr_85cf"] > 3.0 and e8["th229_built_ci_per_yr_85cf"] > 3.0
         assert abs(j5["th229_built_ci_per_yr_85cf"] - e8["th229_built_ci_per_yr_85cf"]) / j5["th229_built_ci_per_yr_85cf"] < 0.01
         assert mm["coupled_8duct_medical_openmc"]["rebco_throat_100yr_decomm_paper1_link"]["photon_rate_ratio_patched_over_stock"] > 1.1
-        assert len(mm["universal_master_matrix"]["five_pathway_clinical_master_matrix"]) == 6
+        assert len(mm["universal_master_matrix"]["five_pathway_clinical_master_matrix"]) == 7
+        assert mm["universal_master_matrix"]["mirror_vns_economics"]["cogs_20pct_crf_cow_usd_per_mci"] > 400.0

@@ -7,8 +7,8 @@ Eliminates every legacy Paper 3 non-closure:
      explicit (1 - f_shine) accounting, exact fast-D tritium dilution (n_T = n_e - n_fast), and verified
      MHD stability (beta_tot = beta_th + beta_fast <= 0.45 << 1).
   2. ONE single coupled 8-duct OpenMC 0.16 (`JENDL-5.0` & `ENDF/B-VIII.0`) medical blanket run with a
-     realistic 12.0 kg ThO2 (27 at% Th-230 -> 2.84 kg pure Th-230, strictly inside real U.S. DOE Cotter
-     Concentrate inventory!) annular cassette at the sloshing-ion turning point inside a FLiBe blanket
+     realistic 120.1 kg ThO2 (27 at% Th-230 -> 28.31 kg pure Th-230, ~1.6% of real U.S. DOE Cotter
+     Concentrate inventory!) annular cassette at the sloshing-ion turning point inside a 58 cm FLiBe blanket
      (zero liquid Hg!), simultaneously tallying:
        - Net TBR with all 8 NBI ducts + 12 kg ThO2 cassette present,
        - Annual permanent Th-229 bred [Ci/yr] and permanent Ac-225 cow capacity added [Ci/yr/yr],
@@ -567,13 +567,17 @@ def build_universal_5pathway_master_matrix(
     def _mirror_econ(capex_m: float, opex_m: float, p_elec_mw: float, th229_ci_yr: float) -> Dict[str, float]:
         elec_m = p_elec_mw * 8760.0 * 0.85 * 80.0 * 1e-6
         ann_m = capex_m * 0.20 + opex_m + elec_m
-        # 10-yr steady-state cow amortization (each year's Th-229 milks 18.364 Ci/yr for 30 yr!)
+        # Standardized financing: 20%/yr CRF on VNS facility + 20%/yr CRF on bred Th-229 cow capital
+        # (alongside undiscounted 10-yr and 30-yr capital amortization for transparency; excludes ~$50-100/mCi GMP milking OpEx).
+        th229_cost_per_mci = (ann_m * 1e6) / max(th229_ci_yr * 1e3, 1e-9)
+        ac225_crf20_usd_mci = (th229_cost_per_mci * 0.20) / TH229_AC225_CI_PER_YR_PER_CI_10D_MILK
         ac225_30yr_ci = th229_ci_yr * TH229_AC225_CI_PER_YR_PER_CI_10D_MILK * 30.0
         ac225_10yr_ci = th229_ci_yr * TH229_AC225_CI_PER_YR_PER_CI_10D_MILK * 10.0
         return {
             "annual_cost_m_usd": round(ann_m, 2),
             "elec_cost_m_usd": round(elec_m, 2),
-            "cost_per_mci_permanent_th229_usd": round((ann_m * 1e6) / max(th229_ci_yr * 1e3, 1e-9), 0),
+            "cost_per_mci_permanent_th229_usd": round(th229_cost_per_mci, 0),
+            "cogs_20pct_crf_cow_usd_per_mci": round(ac225_crf20_usd_mci, 0),
             "levelized_ac225_10yr_usd_per_mci": round((ann_m * 1e6) / max(ac225_10yr_ci * 1e3, 1e-9), 0),
             "levelized_ac225_30yr_usd_per_mci": round((ann_m * 1e6) / max(ac225_30yr_ci * 1e3, 1e-9), 0),
         }
@@ -632,16 +636,31 @@ def build_universal_5pathway_master_matrix(
             "verdict": "Produces ultra-pure Th-229 cows (<0.0001% Ac-227), but gated by scarce sovereign >1e15 thermal reactor slots & ~10-yr multi-capture burnup.",
         },
         {
-            "pathway": "5a. Compact Solid D-T (172 kW PVD ScT2/Cu on Ra-226 vs. Th-230)",
-            "ref_facilities": "This Work (ZBL-BCA + CN-PDE + OpenMC 0.16)",
-            "feedstock": "100 g Ra-226 (Ra route) OR 9.05 kg 27% Th-230 (Th route)",
+            "pathway": "5a-i. Compact Solid D-T (44.5 kW Wetted LiT on 100 g Ra-226)",
+            "ref_facilities": "This Work (ZBL-BCA + CN-PDE + OpenMC 0.16 NaK+Vault+B4C)",
+            "feedstock": "100 g Ra-226 (98.9 Ci; 17.9 Ci/d Rn-222)",
             "annual_ac225_ci_yr": 10.78,
             "ra226_util_ci_per_g_yr": 0.108,
             "ac227_pct": 0.012,
-            "capex_m_usd": 35.0,
+            "capex_m_usd": 26.0,
+            "capex_realistic_m_usd": 65.0,
             "cogs_usd_per_mci": 1040.0,
+            "cogs_realistic_usd_per_mci": 1950.0,
             "global_100ci_ra226_g": 928.0,
-            "verdict": "Loses to cyclotrons on Ra-226 (79x lower Ra utilization); on Th-230 (120-165 deg annulus) stalls at 2.3 mCi/yr Th-229.",
+            "verdict": "Loses to cyclotrons on Ra-226 (78.9x lower Ra utilization, 100x more Rn-222); on Th-230 stalls at ~0.9 mCi/yr Th-229.",
+        },
+        {
+            "pathway": "5a-ii. Compact Solid D-T (172 kW PVD ScT2/Cu on 100 g Ra-226 vs. Th-230)",
+            "ref_facilities": "This Work (ZBL-BCA + CN-PDE + 8-Band Relativistic OpenMC)",
+            "feedstock": "100 g Ra-226 (Ra route) OR 9.05 kg 27% Th-230 (Th route)",
+            "annual_ac225_ci_yr": 26.8,
+            "ra226_util_ci_per_g_yr": 0.268,
+            "ac227_pct": 0.012,
+            "capex_m_usd": 35.0,
+            "cogs_usd_per_mci": 524.0,
+            "th229_built_mci_per_yr_bwd": 2.296,
+            "global_100ci_ra226_g": 373.0,
+            "verdict": "2.49x higher flux than LiT but still 31.7x worse Ra utilization than cyclotrons (373 g Ra/100 Ci); on Th-230 (120-165 deg annulus) stalls at 2.30 mCi/yr Th-229.",
         },
         {
             "pathway": "5b. Power-Balanced 20 T HTS Mirror VNS (50 MW NBI, 120 kg ThO2 -> Th-229)",
@@ -653,18 +672,20 @@ def build_universal_5pathway_master_matrix(
             "ra226_util_ci_per_g_yr": None,
             "ac227_pct": 0.0001,
             "capex_m_usd": 300.0,
-            "cogs_usd_per_mci": mir_econ["levelized_ac225_30yr_usd_per_mci"],
-            "cogs_10yr_usd_per_mci": mir_econ["levelized_ac225_10yr_usd_per_mci"],
+            "cogs_usd_per_mci": mir_econ["cogs_20pct_crf_cow_usd_per_mci"],
+            "cogs_10yr_undisc_usd_per_mci": mir_econ["levelized_ac225_10yr_usd_per_mci"],
+            "cogs_30yr_undisc_usd_per_mci": mir_econ["levelized_ac225_30yr_usd_per_mci"],
             "global_100ci_ra226_g": 0.0,
             "verdict": (
                 f"ONLY non-reactor pathway breaking into sovereign multi-Ci/yr Ac-227-free Th-229 cow factories: "
                 f"builds {th229_mir_ci_yr:.2f} Ci/yr permanent Th-229 (+{ac225_mir_add:.1f} Ci/yr Ac-225 EVERY YEAR) "
-                f"at ${mir_econ['levelized_ac225_30yr_usd_per_mci']:,.0f}/mCi (30-yr cow) with ZERO Ra-226 and TBR={m_j5['tbr_coupled_8duct']}!"
+                f"at ${mir_econ['cogs_20pct_crf_cow_usd_per_mci']:,.0f}/mCi (strict 20% CRF cow capital; "
+                f"${mir_econ['levelized_ac225_30yr_usd_per_mci']:,.0f}/mCi 30-yr undiscounted) with ZERO Ra-226 and TBR={m_j5['tbr_coupled_8duct']}!"
             ),
         },
     ]
 
-    # Universal 10^12 -> 10^20 n/s 14-MeV Target Architecture Frontier (ALL 5 classes on ONE chart!)
+    # Universal 10^12 -> 10^20 n/s 14-MeV Target Architecture Frontier (consistent plasma/beam heating power on x-axis!)
     target_frontier = [
         {"name": "IPR Rotating TiT (2 kW, Exp.)", "class": "Solid Metal-Tritide", "power_kw": 2.0, "yield_n_s": 1.44e12, "duty_cycle": 0.98, "t2_inv_g": 0.5, "wall": "2 kW lab beam"},
         {"name": "LLNL RTNS-II TiT (60 kW, Exp.)", "class": "Solid Metal-Tritide", "power_kw": 60.0, "yield_n_s": 3.70e13, "duty_cycle": 0.90, "t2_inv_g": 1.5, "wall": "TiT 200 C desorption & 80-100 h lifetime"},
@@ -672,9 +693,9 @@ def build_universal_5pathway_master_matrix(
         {"name": "Fair PVD ScT2/Cu (50 kW Single DC)", "class": "Solid Metal-Tritide", "power_kw": 50.0, "yield_n_s": 2.84e13, "duty_cycle": 0.933, "t2_inv_g": 1.2, "wall": "200 mA DC injector cap (119 C cool!)"},
         {"name": "Fair PVD ScT2/Cu (172 kW Multi-Beam)", "class": "Solid Metal-Tritide", "power_kw": 172.4, "yield_n_s": 8.31e13, "duty_cycle": 0.793, "t2_inv_g": 1.2, "wall": "350 MPa 75 Hz cyclic stress ceiling"},
         {"name": "Supersonic T2 Gas Jet (30 kW, M=3)", "class": "Windowless Gas Target", "power_kw": 30.0, "yield_n_s": 8.05e13, "duty_cycle": 1.00, "t2_inv_g": 10960.0, "wall": "105 MCi T2 inventory & 15,387 L/s Roots"},
-        {"name": "Supersonic T2 Gas Jet (60 kW, M=4)", "class": "Windowless Gas Target", "power_kw": 60.0, "yield_n_s": 1.61e14, "duty_cycle": 1.00, "t2_inv_g": 29000.0, "wall": "279 MCi T2 inventory & Rayleigh blooming"},
+        {"name": "Supersonic T2 Gas Jet (60 kW, M=4)", "class": "Windowless Gas Target", "power_kw": 60.0, "yield_n_s": 1.61e14, "duty_cycle": 1.00, "t2_inv_g": 29000.0, "wall": "279 MCi T2 inventory & 30,798 L/s Roots"},
         {"name": "Power-Balanced 20 T HTS Mirror VNS", "class": "Sub-Breakeven Plasma VNS", "power_kw": 50_000.0, "yield_n_s": mirror_plasma["neutron_rate_n_s"], "duty_cycle": 0.85, "t2_inv_g": 500.0, "wall": "GDT end-loss & 20 T REBCO throat shielding"},
-        {"name": "GW-Class Tokamak (1,500 MW_fus, Q_eng>1)", "class": "Power Plant Blanket", "power_kw": 1_500_000.0, "yield_n_s": 5.32e20, "duty_cycle": 0.85, "t2_inv_g": 2000.0, "wall": "Required for $100/g Au chrysopoeia"},
+        {"name": "GW-Class Tokamak (350 MW Heat / 1.5 GW_fus)", "class": "Power Plant Blanket", "power_kw": 350_000.0, "yield_n_s": 5.32e20, "duty_cycle": 0.85, "t2_inv_g": 2000.0, "wall": "Required for $100/g Au chrysopoeia"},
     ]
 
     return {
