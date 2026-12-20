@@ -13,8 +13,9 @@ Implements four high-impact experimental, constructive, and UQ extensions:
      9.05 kg 27 at% Th-230 ThO2 capsule, with honest 172 kW ScT2/Cu swap OpEx (770 swaps/yr) and
      both strict 20% CRF cow capital and 30-yr undiscounted cow economics.
   3. 3x Ra-226(n,3n)Ra-224 -> Tl-208 (2.614 MeV) Hot-Cell Lead-Shielding UQ (Extension 2C):
-     Real 3D OpenMC 0.16 photon transport (ICRP-116 AP dose at 1 m behind 0-25 cm Pb with MAGIC
-     weight windows for <2% 1-sigma precision at 25 cm Pb) and exact 4-step Bateman chain
+     Real 3D OpenMC 0.16 photon transport (ICRP-116 AP dose at 1 m behind 0-25 cm Pb using
+     concentric 1.25 cm shells and 1-group analytical exponential radial weight windows for <2%
+     1-sigma precision at 25 cm Pb) and exact 4-step Bateman chain
      (Ra-224 -> Pb-212 -> Bi-212 -> Tl-208, including Bi-212 gammas).
   4. +/-12% Ionic Core-and-Bond (CAB) Electronic Stopping Sensitivity on LiT (Extension 2D):
      Propagates s_CAB in {0.88, 1.00, 1.12} through exact Bosch-Hale thick-target yield and
@@ -429,8 +430,9 @@ def run_ra226_n3n_tl208_shielding_uq(
     work_dir: Path,
     nuclear_data_dir: Path = Path("/nuclear-data"),
 ) -> Dict[str, Any]:
-    """Real 3D OpenMC 0.16 photon transport (ICRP-116 AP with MAGIC weight windows for <2% precision
-    at 25 cm Pb) quantifying exact mSv/h at 1 m behind 0-25 cm Pb for a 100 g Ra-226 EOB target
+    """Real 3D OpenMC 0.16 photon transport (ICRP-116 AP with concentric 1.25 cm Pb shells and
+    1-group analytical exponential radial weight windows for <2% precision at 25 cm Pb) quantifying
+    exact mSv/h at 1 m behind 0-25 cm Pb for a 100 g Ra-226 EOB target
     (44.46 kW LiT, 3.338e13 n/s, 10 d irrad + 24 h cool) with exact 4-step Bateman chain
     (Ra-224 -> Pb-212 -> Bi-212 -> Tl-208, including Bi-212 gammas).
     """

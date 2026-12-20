@@ -323,6 +323,11 @@ def test_closed_0d_mirror_vns_invariants():
         assert j5["th229_built_ci_per_yr_85cf"] > 1.5 and e8["th229_built_ci_per_yr_85cf"] > 1.5
         assert abs(j5["th229_built_ci_per_yr_85cf"] - e8["th229_built_ci_per_yr_85cf"]) / j5["th229_built_ci_per_yr_85cf"] < 0.01
         assert j5["pa231_from_th230_ng_g_per_yr"] > 5.0
+        assert 30.0 < j5["fast_fission_power_kw"] < 45.0
+        assert 200.0 < j5["intrinsic_ra226_ingrowth_mg_per_yr"] < 300.0
+        assert j5["bulk_th_dilution_factor_vs_th229"] > 10000.0
+        assert j5["rebco_throat_inner_to_avg_peaking"] > 1.5
+        assert j5["rebco_throat_inner2cm_lifetime_to_3e18_fpy"] < 1.0
         rb_dec = mm["coupled_8duct_medical_openmc"]["rebco_throat_100yr_decomm_paper1_link"]
         assert rb_dec["paper1_rate_ag108m_bq_cm3_100yr"] > 1000.0
         assert rb_dec["r2s_dose_ratio_patched_over_stock"] > 1.5
@@ -334,3 +339,5 @@ def test_closed_0d_mirror_vns_invariants():
         t45 = mm["coupled_8duct_medical_openmc"].get("rebco_throat_45cm_shield_check", {})
         if "rebco_throat_lifetime_to_3e18_fpy" in t45:
             assert t45["rebco_throat_lifetime_to_3e18_fpy"] > 5.0
+            assert t45["rebco_inner2cm_lifetime_to_3e18_fpy"] > 4.0
+            assert t45["short_solenoid_20t_unsupported_hoop_gpa"] > 2.0

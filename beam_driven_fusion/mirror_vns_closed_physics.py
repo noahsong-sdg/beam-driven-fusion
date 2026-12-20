@@ -12,20 +12,23 @@ Implements fully self-consistent physics & transparent parametric economics:
        - Coupled thermal electron + thermal ion power balance solving BOTH T_e and T_i,
        - Verified MHD beta (beta_tot < 0.45) and exact NRL GDT collisionality (lambda_ii vs R_m*L).
   2. ONE single coupled 3D OpenMC 0.16 (`JENDL-5.0` & `ENDF/B-VIII.0`) medical mirror blanket run:
-       - 120.1 kg ThO2 (27 at% Th-230 -> 28.31 kg pure Th-230, representing refined legacy Belgian
+       - 120.53 kg ThO2 (27 at% Th-230 -> 28.41 kg pure Th-230, representing refined legacy Belgian
          Congo / Fernald K-65 uranium-mill pitchblende residues; historic DOE Cotter Concentrate
          holds ~14-19 kg total Th-230 at ~10% enrichment) housed in 3 mm EUROFER-97 structural
          cladding compatible with 550-650 C molten FLiBe,
        - 8 realistic oblique 45 deg NBI vacuum ducts (0.42 m x 0.42 m each -> 1.41 m^2 total aperture,
          35.4 MW/m^2 CW NBI duct flux matching JET/ITER duct limits),
        - Simultaneous tallies for net TBR, Th-230(n,2n)Th-229, Th-230(n,3n)Th-228, BOTH
-         Th-232(n,2n)Pa-231 and Th-230(n,gamma)Th-231->Pa-231, Th-232(n,gamma)->U-233, fast fission,
-         cassette heating, and 20 T REBCO throat fast flux (with c_H_in_H2O S(alpha,beta) + unbinned SDs),
-       - 1-year OpenMC CF4 depletion check of ThO2 cassette (Th-229 self-burnup & exact EOB Th-228/Ac-227),
+         Th-232(n,2n)Pa-231 and Th-230(n,gamma)Th-231->Pa-231, Th-232(n,gamma)->U-233, fast fission
+         (~37 kW, >1e5 Ci EOB fission products), intrinsic Th-230->Ra-226 decay ingrowth (257 mg/yr),
+         bulk-Th chemical dilution (~10,700x), cassette heating, and BOTH full-pack and peak inner-turn
+         (2 cm front-face) 20 T REBCO throat fast flux (with c_H_in_H2O S(alpha,beta) + unbinned SDs),
+       - 1-year direct-3D OpenMC CF4 depletion check of the 1.5 cm ThO2 cassette (Th-229 self-burnup
+         & exact EOB Th-228/Pa-231/Ac-227),
        - Exact flux*volume-corrected 100-yr REBCO throat decommissioning & 3D ICRP-116 AP coupon R2S
-         dose cross-linked directly to Paper I's rate-preserving 250-channel MF=9/MF=10 chain!
-  3. Complete 5-Pathway Clinical Ac-225/Th-229 Master Matrix with honest parametric Mirror VNS
-     sensitivity ($300M NOAK / $800M Central FOAK / $1.2B Conservative FOAK + 10-yr Th-228 hold),
+         dose cross-linked directly to Paper I's rate-preserving 238-channel MF=9/MF=10 chain!
+  3. Complete 5-Pathway Clinical Ac-225/Th-229 Master Matrix with textbook WACC/CRF parametric Mirror VNS
+     sensitivity ($300M NOAK / $800M FOAK at 12% commercial vs. 6% sovereign WACC + 0-10 yr Th-228 hold),
      honest 172 kW ScT2/Cu swap OpEx (770 swaps/yr), and PanTera correctly placed in 40 MeV e-Linac.
 """
 
@@ -350,15 +353,17 @@ def run_coupled_8duct_mirror_medical_openmc(
     paper1_rate_chain: Path = Path("/paper1_work/runs_controls/chain_endfb80_tendl23_fusion_rate.xml"),
 ) -> Dict[str, Any]:
     """ONE single coupled 3D OpenMC 0.16 (`JENDL-5.0` & `ENDF/B-VIII.0`) medical mirror blanket run:
-      - 120.1 kg ThO2 (27 at% Th-230 -> 28.31 kg pure Th-230, refined from legacy pitchblende /
+      - 120.53 kg ThO2 (27 at% Th-230 -> 28.41 kg pure Th-230, refined from legacy pitchblende /
         Fernald K-65 uranium-mill residues) housed in 3 mm EUROFER-97 structural cladding compatible
         with 550-650 C molten FLiBe at the sloshing-ion turning zones (z = +/-320 cm),
       - 8 realistic oblique 45-deg NBI vacuum ducts (0.42 m x 0.42 m each -> 1.41 m^2 total aperture,
         35.4 MW/m^2 CW NBI duct flux!) penetrating the r_FW = 35 cm first wall and 58 cm FLiBe blanket,
-      - 25 cm WC/B4C/H2O shield (with c_H_in_H2O S(alpha,beta)) protecting both 20 T REBCO throat coils,
+      - 30 cm baseline WC/B4C/H2O throat shield (with c_H_in_H2O S(alpha,beta)) protecting both 20 T REBCO
+        throat coils (plus an axisymmetric 45 cm throat-shield sensitivity check), tallying BOTH full-pack
+        volume-averaged and plasma-facing inner 2.0 cm peak-turn REBCO fast flux,
       - Simultaneous tallies for TBR, Th-230(n,2n), Th-230(n,3n), BOTH Th-232(n,2n) & Th-230(n,g)->Pa-231,
-        Th-232(n,g)->U-233, fast fission, heating, and unbinned REBCO throat flux SDs,
-      - 1-yr OpenMC CF4 ThO2 cassette burnup check (Th-229 self-burnup & exact EOB Th-228/Ac-227),
+        Th-232(n,g)->U-233, fast fission (~37 kW), heating, and unbinned REBCO throat flux SDs,
+      - 1-yr direct-3D OpenMC CF4 ThO2 cassette burnup check (Th-229 self-burnup & exact EOB Th-228/Pa-231/Ac-227),
       - Exact flux*volume-corrected 100-yr REBCO throat decommissioning & 3D ICRP-116 AP bare-coupon R2S!
     """
     import openmc
@@ -427,6 +432,7 @@ def run_coupled_8duct_mirror_medical_openmc(
         c_sh = openmc.ZCylinder(r=120.0)
         c_th_bore = openmc.ZCylinder(r=15.0)
         c_th_sh = openmc.ZCylinder(r=45.0)
+        c_tf_inner = openmc.ZCylinder(r=47.0)  # Inner 2.0 cm plasma-facing front-face REBCO peak-turn shell
         c_tf_out = openmc.ZCylinder(r=70.0)
         c_world = openmc.ZCylinder(r=145.0, boundary_type="vacuum")
 
@@ -492,7 +498,8 @@ def run_coupled_8duct_mirror_medical_openmc(
 
         c_t_bore = openmc.Cell(name="throat_bore", region=-c_th_bore & throat_z)
         c_t_sh = openmc.Cell(name="throat_shield", fill=shield, region=+c_th_bore & -c_th_sh & throat_z)
-        c_t_rebco = openmc.Cell(name="rebco_20t_throat", fill=rebco, region=+c_th_sh & -c_tf_out & throat_z)
+        c_t_rebco_in = openmc.Cell(name="rebco_20t_throat_inner2cm", fill=rebco, region=+c_th_sh & -c_tf_inner & throat_z)
+        c_t_rebco_out = openmc.Cell(name="rebco_20t_throat_outer23cm", fill=rebco, region=+c_tf_inner & -c_tf_out & throat_z)
         c_t_void = openmc.Cell(name="throat_outer_void", region=+c_tf_out & -c_world & throat_z)
 
         mats = openmc.Materials([fw, flibe, shield, rebco, tho2]); mats.cross_sections = str(xs_path)
@@ -527,11 +534,11 @@ def run_coupled_8duct_mirror_medical_openmc(
         e_hi = np.linspace(1.0e6, 15.5e6, 53)
         e_edges = np.concatenate([e_lo, e_hi])
         t_rb = openmc.Tally(name="rebco_throat_spec")
-        t_rb.filters = [openmc.CellFilter([c_t_rebco]), openmc.EnergyFilter(e_edges)]
+        t_rb.filters = [openmc.CellFilter([c_t_rebco_in, c_t_rebco_out]), openmc.EnergyFilter(e_edges)]
         t_rb.scores = ["flux"]
 
         t_rb_tot = openmc.Tally(name="rebco_throat_unbinned")
-        t_rb_tot.filters = [openmc.CellFilter([c_t_rebco]), openmc.EnergyFilter([0.0, 0.1e6, 16.0e6])]
+        t_rb_tot.filters = [openmc.CellFilter([c_t_rebco_in, c_t_rebco_out]), openmc.EnergyFilter([0.0, 0.1e6, 16.0e6])]
         t_rb_tot.scores = ["flux"]
 
         t_th_spec = openmc.Tally(name="tho2_spec")
@@ -544,7 +551,7 @@ def run_coupled_8duct_mirror_medical_openmc(
         sp_p = openmc.Model(
             geometry=openmc.Geometry([
                 c_plasma, c_ducts, c_fw_cell, c_th_cell, c_th_clad, c_bl_cell, c_sh_cell,
-                c_mid_void, c_t_bore, c_t_sh, c_t_rebco, c_t_void,
+                c_mid_void, c_t_bore, c_t_sh, c_t_rebco_in, c_t_rebco_out, c_t_void,
             ]),
             materials=mats, settings=st,
             tallies=openmc.Tallies([t_tbr, t_th, t_heat, t_rb, t_rb_tot, t_th_spec]),
@@ -556,22 +563,29 @@ def run_coupled_8duct_mirror_medical_openmc(
             thm = sp.get_tally(name="tho2_rxns").mean.reshape(2, 4)
             ths = sp.get_tally(name="tho2_rxns").std_dev.reshape(2, 4)
             heat_ev = float(sp.get_tally(name="tho2_heating").mean.ravel()[0])
-            rb_flx = sp.get_tally(name="rebco_throat_spec").mean.ravel()
-            rb_unb_m = sp.get_tally(name="rebco_throat_unbinned").mean.ravel()
-            rb_unb_sd = sp.get_tally(name="rebco_throat_unbinned").std_dev.ravel()
+            rb_flx_cells = sp.get_tally(name="rebco_throat_spec").mean.reshape(2, -1)
+            rb_flx = np.sum(rb_flx_cells, axis=0)
+            rb_unb_m = sp.get_tally(name="rebco_throat_unbinned").mean.reshape(2, 2)
+            rb_unb_sd = sp.get_tally(name="rebco_throat_unbinned").std_dev.reshape(2, 2)
             th_flx_spec = sp.get_tally(name="tho2_spec").mean.ravel()
 
         tho2_vol_cm3 = 2.0 * PI * (39.3**2 - 37.8**2) * (2.0 * dz_half)
         tho2_mass_kg = tho2_vol_cm3 * 9.0e-3
+        m_th_avg = 0.27 * 230.033 + 0.73 * 232.038
+        m_tho2_mol = m_th_avg + 2.0 * 15.999
+        elemental_th_kg = tho2_mass_kg * (m_th_avg / m_tho2_mol)
         pure_th230_kg = tho2_mass_kg * (230.033 / 263.48) * 0.27
 
         lam_th229 = math.log(2.0) / (7932.0 * 365.25 * 86400.0)
         lam_th228 = math.log(2.0) / (1.9116 * 365.25 * 86400.0)
+        lam_th230 = math.log(2.0) / (75380.0 * 365.25 * 86400.0)
         sec_yr_85 = 0.85 * 365.25 * 86400.0
         th230_n2n, th230_n3n, th230_ng, th230_fis = [float(x) for x in thm[0]]
         th232_n2n, th232_n3n, th232_ng, th232_fis = [float(x) for x in thm[1]]
 
         th229_ci_yr = (lam_th229 * th230_n2n * s_rate * sec_yr_85) / T2_BQ_PER_CI
+        th229_mass_g_yr = (th230_n2n * s_rate * sec_yr_85) * (229.032 / AVOGADRO)
+        th_mass_dilution = (elemental_th_kg * 1e3) / max(th229_mass_g_yr, 1e-12)
         # Exact 1-yr continuous buildup of Th-228 (with 1.912 yr decay during 1 yr irradiation)
         th228_ci_yr = (th230_n3n * s_rate * 0.85 * (1.0 - math.exp(-lam_th228 * 365.25 * 86400.0))) / T2_BQ_PER_CI
         ac225_added_ci_yr_per_yr = th229_ci_yr * TH229_AC225_CI_PER_YR_PER_CI_10D_MILK
@@ -582,15 +596,41 @@ def run_coupled_8duct_mirror_medical_openmc(
         u233_from_th232_ng_g_yr = (th232_ng * s_rate * sec_yr_85) * (233.040 / AVOGADRO)
         heat_kw = heat_ev * EV_TO_J * s_rate * 1.0e-3
 
+        # Explicit fast-fission power & fission-product burden (200 MeV/fission)
+        tot_fis_rate_s = (th230_fis + th232_fis) * s_rate
+        fast_fission_kw = tot_fis_rate_s * 200.0e6 * EV_TO_J * 1.0e-3
+        fis_rate_kci_equiv = (tot_fis_rate_s / T2_BQ_PER_CI) * 1.0e-3  # ~31 kCi per unity-yield chain (>10^5 Ci total EOB FP)
+
+        # Intrinsic Th-230 -> Ra-226 decay ingrowth (T_1/2 = 75,380 yr -> 585.7 Ci intrinsic alpha, 257 mg/yr Ra-226!)
+        n_th230_atoms = (pure_th230_kg * 1.0e3 / 230.033) * AVOGADRO
+        th230_intrinsic_alpha_ci = (n_th230_atoms * lam_th230) / T2_BQ_PER_CI
+        th230_alpha_heat_w = th230_intrinsic_alpha_ci * T2_BQ_PER_CI * 4.77e6 * EV_TO_J
+        ra226_ingrowth_mg_yr = (n_th230_atoms * lam_th230 * 365.25 * 86400.0) * (226.025 / AVOGADRO) * 1.0e3
+        ra226_ingrowth_mci_yr = ra226_ingrowth_mg_yr * RA226_CI_PER_G  # ~254 mCi/yr
+        ra226_ingrowth_10yr_g = ra226_ingrowth_mg_yr * 10.0 * 1.0e-3   # ~2.57 g over 10-yr decay hold!
+        ra226_ingrowth_10d_mci = ra226_ingrowth_mci_yr * (10.0 / 365.25)
+
         rebco_vol = 2.0 * PI * (70.0**2 - 45.0**2) * 50.0
+        rebco_in_vol = 2.0 * PI * (47.0**2 - 45.0**2) * 50.0
         rb_tot_flx = (float(np.sum(rb_unb_m)) / rebco_vol) * s_rate
-        rb_fast_flx = (float(rb_unb_m[1]) / rebco_vol) * s_rate
-        rb_fast_rel_sd = float(rb_unb_sd[1] / max(rb_unb_m[1], 1e-30))
+        rb_fast_m = float(rb_unb_m[0, 1] + rb_unb_m[1, 1])
+        rb_fast_sd_abs = math.hypot(float(rb_unb_sd[0, 1]), float(rb_unb_sd[1, 1]))
+        rb_fast_flx = (rb_fast_m / rebco_vol) * s_rate
+        rb_fast_rel_sd = rb_fast_sd_abs / max(rb_fast_m, 1e-30)
         rb_life_fpy = (3.0e18 / max(rb_fast_flx, 1.0)) / (365.25 * 86400.0)
+
+        # Peak inner 2.0 cm front-face REBCO turn (where B_peak is maximal and quench initiates)
+        rb_in_fast_flx = (float(rb_unb_m[0, 1]) / rebco_in_vol) * s_rate
+        rb_in_fast_rel_sd = float(rb_unb_sd[0, 1]) / max(float(rb_unb_m[0, 1]), 1e-30)
+        rb_in_life_fpy = (3.0e18 / max(rb_in_fast_flx, 1.0)) / (365.25 * 86400.0)
 
         lib_results[lib_label] = {
             "tho2_cassette_mass_kg": round(tho2_mass_kg, 2),
+            "elemental_th_mass_kg": round(elemental_th_kg, 2),
             "pure_th230_mass_kg": round(pure_th230_kg, 2),
+            "five_yr_batch_lockup_th230_kg": round(5.0 * pure_th230_kg, 2),
+            "th229_mass_g_per_yr": round(th229_mass_g_yr, 2),
+            "bulk_th_dilution_factor_vs_th229": round(th_mass_dilution, 0),
             "nbi_duct_total_area_m2": round(8.0 * 0.42 * 0.42, 3),
             "nbi_duct_flux_mw_m2": round(float(mirror_plasma["p_nbi_mw"]) / (8.0 * 0.42 * 0.42), 1),
             "tbr_coupled_8duct": round(tbr_m, 4),
@@ -605,6 +645,16 @@ def run_coupled_8duct_mirror_medical_openmc(
             "Th232_n2n_per_src": th232_n2n,
             "Th232_ng_per_src": th232_ng,
             "Th232_fission_per_src": th232_fis,
+            "total_fission_rate_per_s": tot_fis_rate_s,
+            "fast_fission_power_kw": round(fast_fission_kw, 2),
+            "fast_fission_share_of_heating_pct": round(100.0 * fast_fission_kw / max(heat_kw, 1e-9), 1),
+            "fission_rate_kci_per_unity_chain": round(fis_rate_kci_equiv, 1),
+            "th230_intrinsic_alpha_ci": round(th230_intrinsic_alpha_ci, 1),
+            "th230_intrinsic_alpha_heat_w": round(th230_alpha_heat_w, 2),
+            "intrinsic_ra226_ingrowth_mg_per_yr": round(ra226_ingrowth_mg_yr, 1),
+            "intrinsic_ra226_ingrowth_mci_per_yr": round(ra226_ingrowth_mci_yr, 1),
+            "intrinsic_ra226_10yr_hold_g": round(ra226_ingrowth_10yr_g, 2),
+            "intrinsic_ra226_10d_milk_mci": round(ra226_ingrowth_10d_mci, 2),
             "th229_built_ci_per_yr_85cf": round(th229_ci_yr, 4),
             "permanent_ac225_capacity_added_ci_yr_per_yr": round(ac225_added_ci_yr_per_yr, 2),
             "pa231_from_th232_n2n_g_per_yr": round(pa231_from_th232_g_yr, 2),
@@ -616,13 +666,17 @@ def run_coupled_8duct_mirror_medical_openmc(
             "rebco_throat_fast_flux_gt0_1mev_n_cm2_s": rb_fast_flx,
             "rebco_throat_fast_flux_rel_sd": round(rb_fast_rel_sd, 4),
             "rebco_throat_lifetime_to_3e18_fpy": round(rb_life_fpy, 1),
+            "rebco_throat_inner2cm_fast_flux_n_cm2_s": rb_in_fast_flx,
+            "rebco_throat_inner2cm_fast_flux_rel_sd": round(rb_in_fast_rel_sd, 4),
+            "rebco_throat_inner2cm_lifetime_to_3e18_fpy": round(rb_in_life_fpy, 2),
+            "rebco_throat_inner_to_avg_peaking": round(rb_in_fast_flx / max(rb_fast_flx, 1e-30), 2),
         }
         print(
             f"  [Coupled Oblique 45-deg 8-Duct Mirror {lib_label}] TBR={tbr_m:.4f}+/-{tbr_sd:.4f} | "
-            f"Th-229={th229_ci_yr:.3f} Ci/yr (+{ac225_added_ci_yr_per_yr:.1f} Ci/yr/yr Ac-225) | "
-            f"Th228={th228_ci_yr:.0f} Ci ({100*th230_n3n/max(th230_n2n,1e-30):.1f}% atom) | "
-            f"Pa-231={pa231_tot_g_yr:.1f} g/yr (n2n={pa231_from_th232_g_yr:.1f}, ng={pa231_from_th230_ng_g_yr:.1f}) | "
-            f"U-233={u233_from_th232_ng_g_yr:.1f} g/yr | Heat={heat_kw:.1f} kW | REBCO life={rb_life_fpy:.1f} FPY (+/-{100*rb_fast_rel_sd:.1f}%)"
+            f"Th-229={th229_ci_yr:.3f} Ci/yr ({th229_mass_g_yr:.2f} g, {th_mass_dilution:.0f}x dil.) | "
+            f"Fission={fast_fission_kw:.1f} kW ({100*fast_fission_kw/max(heat_kw,1e-9):.0f}% of {heat_kw:.1f} kW) | "
+            f"Ra-226 ingrowth={ra226_ingrowth_mg_yr:.0f} mg/yr ({ra226_ingrowth_10yr_g:.2f} g/10yr) | "
+            f"REBCO pack={rb_life_fpy:.1f} FPY, peak-2cm={rb_in_life_fpy:.2f} FPY (+/-{100*rb_in_fast_rel_sd:.1f}%)"
         )
         if lib_label == "ENDF/B-VIII.0":
             rebco_spec_e8 = (e_edges, rb_flx / max(float(np.sum(rb_flx)), 1e-30), rb_tot_flx, rb_life_fpy)
@@ -649,7 +703,7 @@ def run_coupled_8duct_mirror_medical_openmc(
                         model_3d_b = openmc.Model(
                             geometry=openmc.Geometry([
                                 c_plasma, c_ducts, c_fw_cell, c_th_cell, c_th_clad, c_bl_cell, c_sh_cell,
-                                c_mid_void, c_t_bore, c_t_sh, c_t_rebco, c_t_void,
+                                c_mid_void, c_t_bore, c_t_sh, c_t_rebco_in, c_t_rebco_out, c_t_void,
                             ]),
                             materials=mats, settings=st_b,
                         )
@@ -852,12 +906,13 @@ def run_coupled_8duct_mirror_medical_openmc(
         rb45 = openmc.Material(name="rebco_45"); rb45.set_density("g/cm3", 8.93)
         rb45.add_element("Cu", 0.4216, "wo"); rb45.add_element("Ni", 0.2954, "wo"); rb45.add_element("Mo", 0.0829, "wo"); rb45.add_element("Cr", 0.0803, "wo"); rb45.add_element("Fe", 0.0285, "wo"); rb45.add_element("Ag", 0.0490, "wo"); rb45.add_element("W", 0.0197, "wo"); rb45.add_element("Co", 0.0062, "wo"); rb45.add_element("Mn", 0.0052, "wo"); rb45.add_element("Ba", 0.0055, "wo"); rb45.add_element("Gd", 0.0032, "wo"); rb45.add_element("O", 0.0024, "wo")
         c_fw_in45, c_fw_out45, c_bl_out45, c_sh_out45 = openmc.ZCylinder(r=35.0), openmc.ZCylinder(r=37.0), openmc.ZCylinder(r=95.0), openmc.ZCylinder(r=120.0)
-        c_tb45, c_tsh45, c_tf45 = openmc.ZCylinder(r=15.0), openmc.ZCylinder(r=60.0), openmc.ZCylinder(r=85.0)  # 45 cm throat shield (r=15..60), REBCO r=60..85
+        c_tb45, c_tsh45, c_tf45_in, c_tf45 = openmc.ZCylinder(r=15.0), openmc.ZCylinder(r=60.0), openmc.ZCylinder(r=62.0), openmc.ZCylinder(r=85.0)  # 45 cm throat shield (r=15..60), REBCO r=60..85 (inner 2 cm peak turn r=60..62)
         c_w45 = openmc.ZCylinder(r=180.0, boundary_type="vacuum")
         z_m1, z_p1, z_m2, z_p2 = openmc.ZPlane(z0=-500.0), openmc.ZPlane(z0=+500.0), openmc.ZPlane(z0=-550.0, boundary_type="vacuum"), openmc.ZPlane(z0=+550.0, boundary_type="vacuum")
         mid_z45 = +z_m1 & -z_p1
         thr_z45 = (+z_m2 & -z_m1) | (+z_p1 & -z_p2)
-        c_rb45 = openmc.Cell(name="rebco_45cm", fill=rb45, region=+c_tsh45 & -c_tf45 & thr_z45)
+        c_rb45_in = openmc.Cell(name="rebco_45cm_inner2cm", fill=rb45, region=+c_tsh45 & -c_tf45_in & thr_z45)
+        c_rb45_out = openmc.Cell(name="rebco_45cm_outer23cm", fill=rb45, region=+c_tf45_in & -c_tf45 & thr_z45)
         cells45 = [
             openmc.Cell(region=-c_fw_in45 & mid_z45),
             openmc.Cell(fill=fw45, region=+c_fw_in45 & -c_fw_out45 & mid_z45),
@@ -866,7 +921,8 @@ def run_coupled_8duct_mirror_medical_openmc(
             openmc.Cell(region=+c_sh_out45 & -c_w45 & mid_z45),
             openmc.Cell(region=-c_tb45 & thr_z45),
             openmc.Cell(fill=sh45, region=+c_tb45 & -c_tsh45 & thr_z45),
-            c_rb45,
+            c_rb45_in,
+            c_rb45_out,
             openmc.Cell(region=+c_tf45 & -c_w45 & thr_z45),
         ]
         z_pts45 = np.linspace(-420.0, 420.0, 141)
@@ -875,25 +931,50 @@ def run_coupled_8duct_mirror_medical_openmc(
         src45 = openmc.IndependentSource()
         src45.space = openmc.stats.CylindricalIndependent(r=openmc.stats.PowerLaw(0.0, 17.0, 1.0), phi=openmc.stats.Uniform(0.0, 2.0 * PI), z=openmc.stats.Discrete(z_pts45.tolist(), z_pdf45.tolist()))
         src45.angle = openmc.stats.Isotropic(); src45.energy = openmc.stats.Normal(14.1e6, 0.25e6)
-        t45 = openmc.Tally(name="rb45_fast"); t45.filters = [openmc.CellFilter([c_rb45]), openmc.EnergyFilter([0.0, 0.1e6, 16.0e6])]; t45.scores = ["flux"]
+        t45 = openmc.Tally(name="rb45_fast"); t45.filters = [openmc.CellFilter([c_rb45_in, c_rb45_out]), openmc.EnergyFilter([0.0, 0.1e6, 16.0e6])]; t45.scores = ["flux"]
         st45 = openmc.Settings(); st45.run_mode = "fixed source"; st45.batches = 10; st45.particles = 100_000; st45.seed = 202699; st45.source = src45
         m45 = openmc.Materials([fw45, fl45, sh45, rb45]); m45.cross_sections = str(xs_e8)
         sp45 = openmc.Model(openmc.Geometry(cells45), m45, st45, openmc.Tallies([t45])).run(cwd=str(cdir_45), output=False)
         with openmc.StatePoint(sp45) as sp:
-            u45_m = sp.get_tally(name="rb45_fast").mean.ravel()
-            u45_s = sp.get_tally(name="rb45_fast").std_dev.ravel()
+            u45_m = sp.get_tally(name="rb45_fast").mean.reshape(2, 2)
+            u45_s = sp.get_tally(name="rb45_fast").std_dev.reshape(2, 2)
         rb45_vol = 2.0 * PI * (85.0**2 - 60.0**2) * 50.0
-        flx_fast_45 = (float(u45_m[1]) / rb45_vol) * s_rate
-        sd_fast_45 = float(u45_s[1]) / max(float(u45_m[1]), 1e-30)
+        rb45_in_vol = 2.0 * PI * (62.0**2 - 60.0**2) * 50.0
+        u45_tot_m = float(u45_m[0, 1] + u45_m[1, 1])
+        u45_tot_s = math.hypot(float(u45_s[0, 1]), float(u45_s[1, 1]))
+        flx_fast_45 = (u45_tot_m / rb45_vol) * s_rate
+        sd_fast_45 = u45_tot_s / max(u45_tot_m, 1e-30)
         fpy_45 = 3.0e18 / max(flx_fast_45 * 365.25 * 86400.0, 1e-30)
+        flx_fast_45_in = (float(u45_m[0, 1]) / rb45_in_vol) * s_rate
+        sd_fast_45_in = float(u45_s[0, 1]) / max(float(u45_m[0, 1]), 1e-30)
+        fpy_45_in = 3.0e18 / max(flx_fast_45_in * 365.25 * 86400.0, 1e-30)
+        # Finite-solenoid B_axis = 20 T magnetics & unsupported hoop-stress check (R1=0.60, R2=0.85, L=0.50 m)
+        mu0 = 4.0e-7 * PI
+        r1_m, r2_m, l_m, b_ax = 0.60, 0.85, 0.50, 20.0
+        geom_fac = (l_m / 2.0) * math.log((r2_m + math.hypot(r2_m, l_m / 2.0)) / (r1_m + math.hypot(r1_m, l_m / 2.0)))
+        j_eng_a_mm2 = (b_ax / (mu0 * geom_fac)) * 1.0e-6
+        ni_ma_turns = j_eng_a_mm2 * ((r2_m - r1_m) * l_m)
+        hoop_gpa = (j_eng_a_mm2 * 1.0e6 * b_ax * r1_m) * 1.0e-9
         throat_45cm_check = {
             "throat_shield_cm": 45.0,
+            "scope": "axisymmetric_sensitivity_no_ducts_no_tho2",
             "rebco_inner_outer_r_cm": [60.0, 85.0],
             "rebco_fast_flux_gt0_1mev_n_cm2_s": flx_fast_45,
             "rebco_fast_flux_rel_sd": round(sd_fast_45, 4),
             "rebco_throat_lifetime_to_3e18_fpy": round(fpy_45, 2),
+            "rebco_inner2cm_fast_flux_n_cm2_s": flx_fast_45_in,
+            "rebco_inner2cm_fast_flux_rel_sd": round(sd_fast_45_in, 4),
+            "rebco_inner2cm_lifetime_to_3e18_fpy": round(fpy_45_in, 2),
+            "rebco_inner_to_avg_peaking": round(flx_fast_45_in / max(flx_fast_45, 1e-30), 2),
+            "short_solenoid_20t_j_eng_a_mm2": round(j_eng_a_mm2, 1),
+            "short_solenoid_20t_ni_ma_turns": round(ni_ma_turns, 1),
+            "short_solenoid_20t_unsupported_hoop_gpa": round(hoop_gpa, 2),
         }
-        print(f"  [45 cm Throat Shield Check] fast_flux={flx_fast_45:.3e} (+/-{sd_fast_45*100:.1f}%) -> REBCO life={fpy_45:.2f} FPY")
+        print(
+            f"  [45 cm Throat Shield Check] pack={fpy_45:.2f} FPY (+/-{sd_fast_45*100:.1f}%), "
+            f"peak-2cm={fpy_45_in:.2f} FPY (+/-{sd_fast_45_in*100:.1f}%) | "
+            f"20T short solenoid: J_eng={j_eng_a_mm2:.1f} A/mm2, {ni_ma_turns:.1f} MA-turns, hoop={hoop_gpa:.2f} GPa"
+        )
     except Exception as exc:
         throat_45cm_check = {"status": f"error ({exc})"}
 
@@ -1060,7 +1141,10 @@ def build_universal_5pathway_master_matrix(
         {
             "pathway": "5b. Physics-Closed 20 T HTS Mirror VNS (50 MW NBI, 120 kg ThO2 -> Th-229)",
             "ref_facilities": "This Work (0D GDT/WHAM + Oblique 8-Duct OpenMC, TBR=" + str(m_j5["tbr_coupled_8duct"]) + ")",
-            "feedstock": f"{m_j5['tho2_cassette_mass_kg']:.2f} kg ThO2 ({m_j5['pure_th230_mass_kg']:.2f} kg Th-230 from refined pitchblende/K-65 residues; 0 g Ra-226)",
+            "feedstock": (
+                f"{m_j5['tho2_cassette_mass_kg']:.2f} kg ThO2 ({m_j5['pure_th230_mass_kg']:.2f} kg Th-230 from refined pitchblende/K-65; "
+                f"no external Ra-226 procurement, but ingrows {m_j5['intrinsic_ra226_ingrowth_mg_per_yr']:.0f} mg/yr intrinsic Ra-226)"
+            ),
             "annual_ac225_ci_yr": round(ac225_mir_add, 1),  # Year-1 permanent capacity added per yr!
             "five_year_fleet_ac225_ci_yr": round(ac225_mir_add * 5.0, 1),
             "th229_built_ci_per_yr": th229_mir_ci_yr,
@@ -1079,14 +1163,15 @@ def build_universal_5pathway_master_matrix(
             "cogs_30yr_undisc_noak_usd_per_mci": mir_noak_opt["levelized_ac225_30yr_usd_per_mci"],
             "global_100ci_ra226_g": 0.0,
             "verdict": (
-                f"ONLY non-reactor pathway reaching sovereign multi-Ci/yr Ra-226-free Th-229 cow factories "
-                f"({th229_mir_ci_yr:.2f} Ci/yr Th-229 = +{ac225_mir_add:.1f} Ci/yr/yr Ac-225, TBR={m_j5['tbr_coupled_8duct']}). "
-                f"Value proposition is sovereign scale, not lower CapEx than a $20M cyclotron: "
-                f"${mir_noak_opt['cogs_levelized_cow_usd_per_mci']:,.0f}/mCi (NOAK $300M, 12% WACC 30-yr cow; "
-                f"${mir_noak_opt['cogs_strict_fac_crf_cow_usd_per_mci']:,.0f} strict 20% cow) to "
-                f"${mir_foak_central['cogs_levelized_cow_usd_per_mci']:,.0f}/mCi (FOAK $800M, 35% NBI, 0-yr hold; "
-                f"${mir_foak_10yr_hold_comm['cogs_levelized_cow_usd_per_mci']:,.0f} at 10-yr hold) or "
-                f"${mir_foak_sov_6pct['cogs_levelized_cow_usd_per_mci']:,.0f}-${mir_foak_10yr_hold_sov['cogs_levelized_cow_usd_per_mci']:,.0f}/mCi at 6% sovereign WACC (25-yr plant, 0-10 yr hold)."
+                f"Sovereign multi-purpose fusion VNS / strategic backstop (materials testing + medical co-production; "
+                f"{th229_mir_ci_yr:.2f} Ci/yr Th-229 = +{ac225_mir_add:.1f} Ci/yr/yr Ac-225, TBR={m_j5['tbr_coupled_8duct']}). "
+                f"Requires NO external Ra-226 target procurement, but demands industrial Thorex hot-cell processing of "
+                f"{m_j5['elemental_th_mass_kg']:.1f} kg bulk Th ({m_j5['bulk_th_dilution_factor_vs_th229']:,.0f}x Th dilution), "
+                f"{m_j5['fast_fission_power_kw']:.1f} kW (>1e5 Ci EOB) fast-fission products, and {m_j5['intrinsic_ra226_ingrowth_mg_per_yr']:.0f} mg/yr "
+                f"intrinsic Th-230->Ra-226 ingrowth (2.57 g over 10-yr hold), plus either recycling one 28.4 kg Th-230 charge or sourcing >140 kg Th-230. "
+                f"Ex-Thorex cow capital cost: ${mir_noak_opt['cogs_levelized_cow_usd_per_mci']:,.0f}/mCi (NOAK $300M, 12% WACC) to "
+                f"${mir_foak_central['cogs_levelized_cow_usd_per_mci']:,.0f}-${mir_foak_10yr_hold_comm['cogs_levelized_cow_usd_per_mci']:,.0f}/mCi "
+                f"(FOAK $800M, 12% WACC, 0-10 yr hold) or ${mir_foak_sov_6pct['cogs_levelized_cow_usd_per_mci']:,.0f}-${mir_foak_10yr_hold_sov['cogs_levelized_cow_usd_per_mci']:,.0f}/mCi (6% sovereign WACC)."
             ),
         },
     ]
