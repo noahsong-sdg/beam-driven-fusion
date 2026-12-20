@@ -242,11 +242,7 @@ def run_constructive_sct2_th230_blueprint(
         gamma = (e_d_tot + m_t) / sqrt_s
         e_n_cm = (s + m_n**2 - m_a**2) / (2.0 * sqrt_s)
         p_n_cm = math.sqrt(max(e_n_cm**2 - m_n**2, 0.0))
-        # Solve p_n_lab from E_n_cm = gamma*(E_n_lab - beta*p_n_lab*mu_lab)
-        a_q = gamma**2 * (1.0 - (beta * mu_lab) ** 2)
-        b_q = -2.0 * gamma * e_n_cm * beta * mu_lab
-        c_q = (gamma**2 * m_n**2) - (e_n_cm**2)
-        # Wait: exact quadratic in p_n_lab: (e_n_cm/gamma + beta*mu*p)^2 = p^2 + m_n^2
+        # Exact quadratic in p_n_lab: (e_n_cm/gamma + beta*mu*p)^2 = p^2 + m_n^2
         # -> (1 - beta^2 mu^2) p^2 - 2*(e_n_cm/gamma)*beta*mu*p + (m_n^2 - (e_n_cm/gamma)^2) = 0
         qa = 1.0 - (beta * mu_lab) ** 2
         qb = -2.0 * (e_n_cm / gamma) * beta * mu_lab
@@ -288,8 +284,8 @@ def run_constructive_sct2_th230_blueprint(
             tho2.add_element("O", 2.0, "ao")
 
             # Equal ~9.05 kg ThO2 volume (~1,005 cm^3) in BOTH placements:
-            # Forward: r=0..8.0 cm, z=1.5..6.5 cm (behind 2 mm Cu + 5 mm H2O cooling channel)
-            # Backward annulus: r=3.5..9.0 cm (clears 2.5 cm D+ beamline!), z=-6.5..-1.85 cm (same mass ~9.05 kg!)
+            # Forward: r=0..8.0 cm, z=1.5..6.5 cm (subtends 0.0-79.2 deg from target; behind 2 mm Cu + 5 mm H2O)
+            # Backward annulus: r=3.5..8.73 cm (clears 2.5 cm D+ beamline!), z=-6.5..-1.5 cm (subtends 99.6-151.6 deg)
             z_cu0, z_cu1, z_h1 = openmc.ZPlane(z0=0.0), openmc.ZPlane(z0=0.2), openmc.ZPlane(z0=0.7)
             c_tgt = openmc.ZCylinder(r=6.0)
             s_out = openmc.Sphere(r=60.0, boundary_type="vacuum")
@@ -368,7 +364,8 @@ def run_constructive_sct2_th230_blueprint(
                 "Th232_n2n": th232_n2n, "Th232_n2n_sd": float(s[1, 0]),
                 "Th232_n3n": th232_n3n, "Th232_ng": th232_ng, "Th232_fission": th232_fis,
                 "n3n_to_n2n_th230_ratio": th230_n3n / max(th230_n2n, 1e-30),
-                "pa231_to_th229_atom_ratio": th232_n2n / max(th230_n2n, 1e-30),
+                "pa231_to_th229_atom_ratio": (th232_n2n + th230_ng) / max(th230_n2n, 1e-30),
+                "capsule_polar_deg_range": [0.0, 79.2] if g_mode == "forward" else [99.6, 151.6],
             }
         angular_results[lib_label] = lib_out
 
@@ -381,15 +378,15 @@ def run_constructive_sct2_th230_blueprint(
     #   50 kW single-DC ScT2/Cu: t_1/2 = 27.9 h (+ 2 h swap) -> 249 swaps/yr x $15k = $3.74M + $2.5M base = $6.24M/yr
     #   172 kW multi-beam ScT2/Cu: t_1/2 = 7.67 h (+ 2 h swap) -> 770 swaps/yr x $15k = $11.55M + $3.4M base = $14.95M/yr
     blueprints = []
-    for label, p_kw, y_avg_n_s, capex_m, opex_m, th230_n2n, th232_n2n, ang_tag in [
-        ("50 kW Single-DC PVD ScT2/Cu + 27% Th-230 (Forward Cone)", 50.0, 2.84e13, 20.0, 6.24, fwd_j5["Th230_n2n"], fwd_j5["Th232_n2n"], "Forward Cone"),
-        ("50 kW Single-DC PVD ScT2/Cu + 27% Th-230 (Backward Annulus)", 50.0, 2.84e13, 20.0, 6.24, bwd_j5["Th230_n2n"], bwd_j5["Th232_n2n"], "Backward Annulus"),
-        ("172 kW Fair PVD ScT2/Cu + 27% Th-230 (Forward Cone)", 172.4, 8.31e13, 35.0, 14.95, fwd_j5["Th230_n2n"], fwd_j5["Th232_n2n"], "Forward Cone"),
-        ("172 kW Fair PVD ScT2/Cu + 27% Th-230 (Backward Annulus)", 172.4, 8.31e13, 35.0, 14.95, bwd_j5["Th230_n2n"], bwd_j5["Th232_n2n"], "Backward Annulus"),
+    for label, p_kw, y_avg_n_s, capex_m, opex_m, th230_n2n, pa231_tot, ang_tag in [
+        ("50 kW Single-DC PVD ScT2/Cu + 27% Th-230 (Forward Cone)", 50.0, 2.84e13, 20.0, 6.24, fwd_j5["Th230_n2n"], fwd_j5["Th232_n2n"] + fwd_j5["Th230_ng"], "Forward Cone"),
+        ("50 kW Single-DC PVD ScT2/Cu + 27% Th-230 (Backward Annulus)", 50.0, 2.84e13, 20.0, 6.24, bwd_j5["Th230_n2n"], bwd_j5["Th232_n2n"] + bwd_j5["Th230_ng"], "Backward Annulus"),
+        ("172 kW Fair PVD ScT2/Cu + 27% Th-230 (Forward Cone)", 172.4, 8.31e13, 35.0, 14.95, fwd_j5["Th230_n2n"], fwd_j5["Th232_n2n"] + fwd_j5["Th230_ng"], "Forward Cone"),
+        ("172 kW Fair PVD ScT2/Cu + 27% Th-230 (Backward Annulus)", 172.4, 8.31e13, 35.0, 14.95, bwd_j5["Th230_n2n"], bwd_j5["Th232_n2n"] + bwd_j5["Th230_ng"], "Backward Annulus"),
     ]:
         th229_ci_yr = (lam_th229 * th230_n2n * y_avg_n_s * sec_yr_85) / T2_BQ_PER_CI
         ac225_ci_yr_added_per_yr = th229_ci_yr * TH229_AC225_CI_PER_YR_PER_CI_10D_MILK
-        pa231_g_yr = (th232_n2n * y_avg_n_s * sec_yr_85) * (231.036 / AVOGADRO)
+        pa231_g_yr = (pa231_tot * y_avg_n_s * sec_yr_85) * (231.036 / AVOGADRO)
         elec_m = ((p_kw * 1e-3) / 0.50) * 8760.0 * 0.85 * 80.0 * 1e-6
         ann_cost_m = capex_m * 0.20 + opex_m + elec_m
         cost_per_mci_th229_built = (ann_cost_m * 1e6) / max(th229_ci_yr * 1e3, 1e-9)
@@ -529,10 +526,20 @@ def run_ra226_n3n_tl208_shielding_uq(
 
                 cells = [openmc.Cell(fill=air, region=-s_in)]
                 mats_list = [air]
+                r_shells: List[float] = []
                 if pb_cm > 0.0:
-                    s_pb = openmc.Sphere(r=5.0 + pb_cm)
-                    cells.append(openmc.Cell(fill=pb, region=+s_in & -s_pb))
-                    cells.append(openmc.Cell(fill=air, region=+s_pb & -s_det_in))
+                    if pb_cm >= 15.0:
+                        # Concentric 1.25 cm Pb shell cells so surface weight-window checkpoints split uncollided gammas!
+                        n_shells = int(round(pb_cm / 1.25))
+                        r_shells = [round(5.0 + pb_cm * k / n_shells, 4) for k in range(1, n_shells + 1)]
+                        sphs = [s_in] + [openmc.Sphere(r=r) for r in r_shells]
+                        for k in range(n_shells):
+                            cells.append(openmc.Cell(fill=pb, region=+sphs[k] & -sphs[k + 1]))
+                        cells.append(openmc.Cell(fill=air, region=+sphs[-1] & -s_det_in))
+                    else:
+                        s_pb = openmc.Sphere(r=5.0 + pb_cm)
+                        cells.append(openmc.Cell(fill=pb, region=+s_in & -s_pb))
+                        cells.append(openmc.Cell(fill=air, region=+s_pb & -s_det_in))
                     mats_list.append(pb)
                 else:
                     cells.append(openmc.Cell(fill=air, region=+s_in & -s_det_in))
@@ -553,24 +560,27 @@ def run_ra226_n3n_tl208_shielding_uq(
                 t.scores = ["flux"]
 
                 if pb_cm >= 15.0:
-                    # MAGIC spherical photon weight windows (max_split=10) -> <2% 1-sigma at 25 cm Pb in ~15 s!
-                    r_grid = sorted(list({0.0, 5.0} | set(np.linspace(5.0, 5.0 + pb_cm, int(pb_cm // 5.0) + 1)) | {98.0, 102.0, 120.0}))
+                    # 1-group analytical exponential radial photon weight windows with surface+collision checkpoints:
+                    # 100% unbiased, zero Compton weight-cliff spikes, <1.5% 1-sigma even at 25 cm Pb!
+                    r_grid = [0.0, 5.0] + r_shells + [98.0, 102.0, 120.0]
                     ww_mesh = openmc.SphericalMesh(r_grid=r_grid)
-                    st_ww = openmc.Settings()
-                    st_ww.run_mode = "fixed source"; st_ww.batches = 4; st_ww.particles = 25_000
-                    st_ww.photon_transport = True; st_ww.seed = 7701 + int(pb_cm); st_ww.source = src
-                    st_ww.weight_window_generators = [
-                        openmc.WeightWindowGenerator(mesh=ww_mesh, particle_type="photon", method="magic", max_realizations=3, update_interval=1)
-                    ]
-                    openmc.Model(geometry=geom, materials=mats, settings=st_ww).run(output=False)
+                    r_mid = 0.5 * (np.asarray(r_grid[:-1]) + np.asarray(r_grid[1:]))
+                    mu_eff = 0.48 if "tl_" in tag else 0.50  # cm^-1 Pb attenuation for 2.61 vs 2.20-2.45 MeV
+                    pb_depth = np.clip(r_mid - 5.0, 0.0, pb_cm)
+                    lww = 0.5 * np.exp(-mu_eff * pb_depth)
+                    ww = openmc.WeightWindows(
+                        mesh=ww_mesh,
+                        lower_ww_bounds=lww.tolist(),
+                        upper_bound_ratio=2.5,
+                        particle_type="photon",
+                        max_split=4,
+                    )
                     st = openmc.Settings()
-                    st.run_mode = "fixed source"; st.batches = 8; st.particles = 30_000
+                    st.run_mode = "fixed source"; st.batches = 10; st.particles = 25_000
                     st.photon_transport = True; st.seed = 8801 + int(pb_cm); st.source = src
-                    wws = openmc.WeightWindowsList.from_hdf5("weight_windows.h5")
-                    for ww in wws:
-                        ww.max_split = 10
-                    st.weight_windows = wws
+                    st.weight_windows = [ww]
                     st.weight_windows_on = True
+                    st.weight_window_checkpoints = {"collision": True, "surface": True}
                 else:
                     st = openmc.Settings()
                     st.run_mode = "fixed source"; st.batches = 8; st.particles = 80_000

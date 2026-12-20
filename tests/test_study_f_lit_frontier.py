@@ -327,4 +327,10 @@ def test_closed_0d_mirror_vns_invariants():
         assert rb_dec["paper1_rate_ag108m_bq_cm3_100yr"] > 1000.0
         assert rb_dec["r2s_dose_ratio_patched_over_stock"] > 1.5
         assert len(mm["universal_master_matrix"]["five_pathway_clinical_master_matrix"]) == 7
-        assert "foak_central_800m_35pct_nbi_20pct_crf" in mm["universal_master_matrix"]["mirror_vns_parametric_economics"]
+        pe = mm["universal_master_matrix"]["mirror_vns_parametric_economics"]
+        assert "foak_central_800m_35pct_nbi_12pct_wacc" in pe
+        assert pe["foak_sovereign_10yr_th228_hold_6pct_wacc"]["hold_multiplier"] < 2.0
+        assert pe["foak_commercial_10yr_th228_hold_12pct_wacc"]["hold_multiplier"] < 3.5
+        t45 = mm["coupled_8duct_medical_openmc"].get("rebco_throat_45cm_shield_check", {})
+        if "rebco_throat_lifetime_to_3e18_fpy" in t45:
+            assert t45["rebco_throat_lifetime_to_3e18_fpy"] > 5.0

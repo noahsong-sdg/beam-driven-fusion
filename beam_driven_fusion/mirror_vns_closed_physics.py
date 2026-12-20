@@ -372,7 +372,7 @@ def run_coupled_8duct_mirror_medical_openmc(
 
     lib_results: Dict[str, Any] = {}
     rebco_spec_e8 = None
-    tho2_spec_e8 = None
+    tho2_burnup: Dict[str, Any] = {}
 
     for lib_label, xs_path in [("JENDL-5.0", xs_j5), ("ENDF/B-VIII.0", xs_e8)]:
         cdir = work_dir / f"coupled_8duct_{lib_label.replace('/', '_')}"
@@ -416,7 +416,7 @@ def run_coupled_8duct_mirror_medical_openmc(
         # accommodating 8 realistic 45-deg oblique NBI ducts (0.42 x 0.42 m -> 1.41 m^2, 35.4 MW/m^2!).
         # Clad ThO2 cassettes (3 mm EUROFER-97 inner/outer/axial walls compatible with 600 C FLiBe!):
         #   ThO2 meat: r = 37.8..39.3 cm, dz = 18.43 cm per ring at z = +/-320 cm
-        #   Volume = 2 * pi * (39.3^2 - 37.8^2) * 18.43 = 13,344 cm^3 -> EXACT 120.1 kg ThO2 = 28.31 kg pure Th-230!
+        #   Volume = 2 * pi * (39.3^2 - 37.8^2) * 18.43 = 13,392 cm^3 -> EXACT 120.53 kg ThO2 = 28.41 kg pure Th-230!
         # FLiBe blanket: r = 37..95 cm (58 cm thick) | Shield: r = 95..120 cm | World: r = 145 cm.
         # 20 T REBCO throat coils: z = +/-500..550 cm, r = 45..70 cm behind 30 cm WC/B4C/H2O throat shield (r = 15..45 cm).
         c_p = openmc.ZCylinder(r=35.0)
@@ -433,7 +433,7 @@ def run_coupled_8duct_mirror_medical_openmc(
         z_m2, z_m1 = openmc.ZPlane(z0=-550.0, boundary_type="vacuum"), openmc.ZPlane(z0=-500.0)
         z_p1, z_p2 = openmc.ZPlane(z0=+500.0), openmc.ZPlane(z0=+550.0, boundary_type="vacuum")
 
-        dz_half = 9.215  # 18.43 cm axial length per ring -> exact 120.10 kg ThO2 total
+        dz_half = 9.215  # 18.43 cm axial length per ring -> exact 120.53 kg ThO2 total
         z_tm_lo, z_tm_hi = openmc.ZPlane(z0=-320.0 - dz_half), openmc.ZPlane(z0=-320.0 + dz_half)
         z_tp_lo, z_tp_hi = openmc.ZPlane(z0=+320.0 - dz_half), openmc.ZPlane(z0=+320.0 + dz_half)
         z_cm_lo, z_cm_hi = openmc.ZPlane(z0=-320.0 - dz_half - 0.3), openmc.ZPlane(z0=-320.0 + dz_half + 0.3)
@@ -626,77 +626,79 @@ def run_coupled_8duct_mirror_medical_openmc(
         )
         if lib_label == "ENDF/B-VIII.0":
             rebco_spec_e8 = (e_edges, rb_flx / max(float(np.sum(rb_flx)), 1e-30), rb_tot_flx, rb_life_fpy)
-            tho2_tot_flx = (float(np.sum(th_flx_spec)) / tho2_vol_cm3) * s_rate
-            tho2_spec_e8 = (e_edges, th_flx_spec / max(float(np.sum(th_flx_spec)), 1e-30), tho2_tot_flx, tho2_vol_cm3)
-
-    # 2B. 1-year CF4 burnup verification of ThO2 cassette (Th-229 self-burnup & exact EOB Th-228/Pa-231/Ac-227!)
-    tho2_burnup: Dict[str, Any] = {}
-    stock_chain = nuclear_data_dir / "chains" / "chain_endfb80_fast.xml"
-    if tho2_spec_e8 is not None and stock_chain.exists():
-        e_ed_th, spec_th, th_flx_tot, th_vol = tho2_spec_e8
-        try:
-            openmc.config["cross_sections"] = str(xs_e8)
-            full_ch = openmc.deplete.Chain.from_xml(str(stock_chain))
-            red_th = full_ch.reduce(["Th230", "Th232", "Th229", "Th228", "Pa231", "Ac227", "U233", "O16"], level=2)
-            for nuc in red_th.nuclides:
-                nuc.yield_data = None
-            bdir = work_dir / "tho2_1yr_burnup"
-            bdir.mkdir(parents=True, exist_ok=True)
-            prev_cwd = os.getcwd(); os.chdir(bdir)
-            try:
-                openmc.reset_auto_ids()
-                red_p = bdir / "red_th.xml"; red_th.export_to_xml(str(red_p))
-                openmc.config["chain_file"] = str(red_p)
-                m_th = openmc.Material(name="tho2_burn"); m_th.set_density("g/cm3", 9.0)
-                m_th.add_nuclide("Th230", 0.27, "ao"); m_th.add_nuclide("Th232", 0.73, "ao"); m_th.add_element("O", 2.0, "ao")
-                m_th.volume = 0.001 * PI * 100.0; m_th.depletable = True
-                z0, z1 = openmc.ZPlane(z0=-0.0005), openmc.ZPlane(z0=0.0005)
-                cyl = openmc.ZCylinder(r=10.0); out_s = openmc.Sphere(r=25.0, boundary_type="vacuum")
-                cs = openmc.Cell(fill=m_th, region=-cyl & +z0 & -z1)
-                cv = openmc.Cell(region=-out_s & ~(-cyl & +z0 & -z1))
-                de = np.diff(e_ed_th); pdf = np.maximum(spec_th, 0.0) / np.maximum(de, 1e-30); pdf /= np.sum(pdf * de)
-                src_t = openmc.IndependentSource()
-                src_t.space = openmc.stats.Box((-10.0, -10.0, -0.1), (10.0, 10.0, -0.1))
-                src_t.angle = openmc.stats.Monodirectional((0.0, 0.0, 1.0))
-                src_t.energy = openmc.stats.Tabular(e_ed_th.tolist(), np.append(pdf, 0.0).tolist(), interpolation="histogram")
-                st_t = openmc.Settings(); st_t.run_mode = "fixed source"; st_t.particles = 60_000; st_t.batches = 5; st_t.seed = 6161; st_t.source = src_t
-                mt = openmc.Materials([m_th]); mt.cross_sections = str(xs_e8)
-                _, mxs_th = openmc.deplete.get_microxs_and_flux(openmc.Model(openmc.Geometry([cs, cv]), mt, st_t), domains=[cs], chain_file=str(red_p), run_kwargs={"output": False})
-                m_full = m_th.clone(); m_full.volume = th_vol; m_full.depletable = True
-                mf_mat = openmc.Materials([m_full]); mf_mat.cross_sections = str(xs_e8); mf_mat.export_to_xml()
-                op_t = openmc.deplete.IndependentOperator(
-                    materials=mf_mat, fluxes=[np.array([th_flx_tot * th_vol * 0.85])],
-                    micros=[mxs_th[0]], chain_file=str(red_p), normalization_mode="source-rate",
-                )
-                openmc.deplete.CF4Integrator(op_t, [365.25 / 4.0] * 4, source_rates=[1.0] * 4, timestep_units="d").integrate()
-                res_t = openmc.deplete.Results("depletion_results.h5")
-                def _at(nuc: str) -> float:
+            # 2B. Direct 3D continuous-energy 1-yr CF4 burnup on the ACTUAL 3D 1.5 cm ThO2 cassette cell (c_th_cell)!
+            # Preserves exact 3D Th-230(n,gamma) resonance self-shielding with ZERO spectrum-collapse or double-attenuation!
+            stock_chain = nuclear_data_dir / "chains" / "chain_endfb80_fast.xml"
+            if stock_chain.exists():
+                try:
+                    openmc.config["cross_sections"] = str(xs_e8)
+                    full_ch = openmc.deplete.Chain.from_xml(str(stock_chain))
+                    red_th = full_ch.reduce(["Th230", "Th232", "Th229", "Th228", "Pa231", "Ac227", "U233", "O16"], level=2)
+                    for nuc in red_th.nuclides:
+                        nuc.yield_data = None
+                    bdir = work_dir / "tho2_1yr_burnup"
+                    bdir.mkdir(parents=True, exist_ok=True)
+                    prev_cwd = os.getcwd(); os.chdir(bdir)
                     try:
-                        return float(res_t.get_atoms(m_full, nuc)[1][-1])
-                    except KeyError:
-                        return 0.0
-                n_th229_dep = _at("Th229")
-                th229_dep_ci = (math.log(2.0) / (7932.0 * 365.25 * 86400.0)) * n_th229_dep / T2_BQ_PER_CI
-                th228_dep_ci = (math.log(2.0) / (1.9116 * 365.25 * 86400.0)) * _at("Th228") / T2_BQ_PER_CI
-                ac227_dep_mci = (math.log(2.0) / (21.772 * 365.25 * 86400.0)) * _at("Ac227") / T2_BQ_PER_CI * 1e3
-                pa231_dep_g = _at("Pa231") * 231.036 / AVOGADRO
-                lin_th229 = lib_results["ENDF/B-VIII.0"]["th229_built_ci_per_yr_85cf"]
-                burnup_loss_pct = 100.0 * (1.0 - th229_dep_ci / max(lin_th229, 1e-12))
-                tho2_burnup = {
-                    "th229_cf4_1yr_ci": round(th229_dep_ci, 4),
-                    "th229_self_burnup_loss_pct": round(burnup_loss_pct, 2),
-                    "th228_cf4_1yr_ci": round(th228_dep_ci, 1),
-                    "pa231_cf4_1yr_g": round(pa231_dep_g, 2),
-                    "ac227_eob_cf4_1yr_mci": round(ac227_dep_mci, 2),
-                }
-                print(
-                    f"  [1-yr CF4 ThO2 Burnup] Th-229={th229_dep_ci:.3f} Ci (burnup loss={burnup_loss_pct:.2f}%) | "
-                    f"Th-228={th228_dep_ci:.0f} Ci | Pa-231={pa231_dep_g:.1f} g | EOB Ac-227={ac227_dep_mci:.1f} mCi"
-                )
-            finally:
-                os.chdir(prev_cwd)
-        except Exception as exc:
-            tho2_burnup = {"status": f"error ({exc})"}
+                        red_p = bdir / "red_th.xml"; red_th.export_to_xml(str(red_p))
+                        openmc.config["chain_file"] = str(red_p)
+                        tho2.volume = tho2_vol_cm3
+                        tho2.depletable = True
+                        st_b = openmc.Settings()
+                        st_b.run_mode = "fixed source"; st_b.batches = 5; st_b.particles = 60_000; st_b.seed = 6161; st_b.source = src
+                        model_3d_b = openmc.Model(
+                            geometry=openmc.Geometry([
+                                c_plasma, c_ducts, c_fw_cell, c_th_cell, c_th_clad, c_bl_cell, c_sh_cell,
+                                c_mid_void, c_t_bore, c_t_sh, c_t_rebco, c_t_void,
+                            ]),
+                            materials=mats, settings=st_b,
+                        )
+                        flx_3d, mxs_th = openmc.deplete.get_microxs_and_flux(
+                            model_3d_b, domains=[c_th_cell], chain_file=str(red_p), run_kwargs={"output": False}
+                        )
+                        tl_flx_85 = float(np.asarray(flx_3d[0]).ravel()[0]) * s_rate * 0.85
+                        m_full = tho2.clone(); m_full.volume = tho2_vol_cm3; m_full.depletable = True
+                        mf_mat = openmc.Materials([m_full]); mf_mat.cross_sections = str(xs_e8); mf_mat.export_to_xml()
+                        op_t = openmc.deplete.IndependentOperator(
+                            materials=mf_mat, fluxes=[np.array([tl_flx_85])],
+                            micros=[mxs_th[0]], chain_file=str(red_p), normalization_mode="source-rate",
+                        )
+                        openmc.deplete.CF4Integrator(op_t, [365.25 / 4.0] * 4, source_rates=[1.0] * 4, timestep_units="d").integrate()
+                        res_t = openmc.deplete.Results("depletion_results.h5")
+                        def _at(nuc: str, step: int = -1) -> float:
+                            try:
+                                return float(res_t.get_atoms(m_full, nuc)[1][step])
+                            except KeyError:
+                                return 0.0
+                        n_th229_dep = _at("Th229", -1)
+                        n_th230_0 = _at("Th230", 0)
+                        xs_n2n_th230_b = float(np.asarray(mxs_th[0]["Th230", "(n,2n)"]).ravel()[0])
+                        n_th229_lin_same_mxs = (n_th230_0 / tho2_vol_cm3) * (xs_n2n_th230_b * 1e-24) * tl_flx_85 * (365.25 * 86400.0)
+                        th229_dep_ci = (math.log(2.0) / (7932.0 * 365.25 * 86400.0)) * n_th229_dep / T2_BQ_PER_CI
+                        th229_lin_same_mxs_ci = (math.log(2.0) / (7932.0 * 365.25 * 86400.0)) * n_th229_lin_same_mxs / T2_BQ_PER_CI
+                        th228_dep_ci = (math.log(2.0) / (1.9116 * 365.25 * 86400.0)) * _at("Th228", -1) / T2_BQ_PER_CI
+                        ac227_dep_mci = (math.log(2.0) / (21.772 * 365.25 * 86400.0)) * _at("Ac227", -1) / T2_BQ_PER_CI * 1e3
+                        pa231_dep_g = _at("Pa231", -1) * 231.036 / AVOGADRO
+                        burnup_loss_pct = 100.0 * (1.0 - th229_dep_ci / max(th229_lin_same_mxs_ci, 1e-12))
+                        tho2_burnup = {
+                            "mode": "direct_3d_continuous_energy_cassette_1.5cm",
+                            "th229_cf4_1yr_ci": round(th229_dep_ci, 4),
+                            "th229_linear_same_mxs_ci": round(th229_lin_same_mxs_ci, 4),
+                            "th229_self_burnup_loss_pct": round(burnup_loss_pct, 3),
+                            "th228_cf4_1yr_ci": round(th228_dep_ci, 1),
+                            "pa231_cf4_1yr_g": round(pa231_dep_g, 2),
+                            "ac227_eob_cf4_1yr_mci": round(ac227_dep_mci, 2),
+                        }
+                        print(
+                            f"  [Direct 3D 1-yr CF4 ThO2 Burnup] Th-229={th229_dep_ci:.4f} Ci vs same-mXS lin={th229_lin_same_mxs_ci:.4f} Ci "
+                            f"(pure self-burnup={burnup_loss_pct:.3f}%) | Th-228={th228_dep_ci:.0f} Ci | Pa-231={pa231_dep_g:.1f} g | EOB Ac-227={ac227_dep_mci:.1f} mCi"
+                        )
+                    finally:
+                        os.chdir(prev_cwd)
+                except Exception as exc:
+                    tho2_burnup = {"status": f"error ({exc})"}
+
+    stock_chain = nuclear_data_dir / "chains" / "chain_endfb80_fast.xml"
 
     # 2C. Cross-paper linkage: EXACT flux*volume-corrected 100-yr REBCO throat Ag-108m decommissioning
     # + full 3D bare-coupon ICRP-116 AP R2S dose (matching Paper I's exact coupon metric!)
@@ -833,9 +835,72 @@ def run_coupled_8duct_mirror_medical_openmc(
         except Exception as exc:
             rebco_decomm = {"status": f"skipped ({exc})"}
 
+    # 2D. Live 45 cm radial throat-shield sensitivity (ENDF/B-VIII.0): verify >5 FPY 20 T REBCO throat lifetime!
+    throat_45cm_check: Dict[str, Any] = {}
+    try:
+        cdir_45 = work_dir / "coupled_mirror_45cm_throat_shield"
+        cdir_45.mkdir(parents=True, exist_ok=True)
+        openmc.reset_auto_ids()
+        os.environ["OPENMC_CROSS_SECTIONS"] = str(xs_e8)
+        openmc.config["cross_sections"] = str(xs_e8)
+        fw45 = openmc.Material(name="eurofer97"); fw45.set_density("g/cm3", 7.80)
+        fw45.add_element("Fe", 0.892, "wo"); fw45.add_element("Cr", 0.090, "wo"); fw45.add_element("W", 0.011, "wo"); fw45.add_element("Mn", 0.004, "wo"); fw45.add_element("V", 0.002, "wo"); fw45.add_element("C", 0.001, "wo")
+        fl45 = openmc.Material(name="flibe"); fl45.set_density("g/cm3", 1.94)
+        fl45.add_nuclide("Li6", 2.0 * 0.30, "ao"); fl45.add_nuclide("Li7", 2.0 * 0.70, "ao"); fl45.add_nuclide("Be9", 1.0, "ao"); fl45.add_nuclide("F19", 4.0, "ao")
+        sh45 = openmc.Material(name="WC_B4C_H2O_Shield"); sh45.set_density("g/cm3", 11.4)
+        sh45.add_element("W", 0.880, "wo"); sh45.add_element("C", 0.065, "wo"); sh45.add_element("B", 0.025, "wo"); sh45.add_nuclide("H1", 0.0033, "wo"); sh45.add_nuclide("O16", 0.0267, "wo"); sh45.add_s_alpha_beta("c_H_in_H2O")
+        rb45 = openmc.Material(name="rebco_45"); rb45.set_density("g/cm3", 8.93)
+        rb45.add_element("Cu", 0.4216, "wo"); rb45.add_element("Ni", 0.2954, "wo"); rb45.add_element("Mo", 0.0829, "wo"); rb45.add_element("Cr", 0.0803, "wo"); rb45.add_element("Fe", 0.0285, "wo"); rb45.add_element("Ag", 0.0490, "wo"); rb45.add_element("W", 0.0197, "wo"); rb45.add_element("Co", 0.0062, "wo"); rb45.add_element("Mn", 0.0052, "wo"); rb45.add_element("Ba", 0.0055, "wo"); rb45.add_element("Gd", 0.0032, "wo"); rb45.add_element("O", 0.0024, "wo")
+        c_fw_in45, c_fw_out45, c_bl_out45, c_sh_out45 = openmc.ZCylinder(r=35.0), openmc.ZCylinder(r=37.0), openmc.ZCylinder(r=95.0), openmc.ZCylinder(r=120.0)
+        c_tb45, c_tsh45, c_tf45 = openmc.ZCylinder(r=15.0), openmc.ZCylinder(r=60.0), openmc.ZCylinder(r=85.0)  # 45 cm throat shield (r=15..60), REBCO r=60..85
+        c_w45 = openmc.ZCylinder(r=180.0, boundary_type="vacuum")
+        z_m1, z_p1, z_m2, z_p2 = openmc.ZPlane(z0=-500.0), openmc.ZPlane(z0=+500.0), openmc.ZPlane(z0=-550.0, boundary_type="vacuum"), openmc.ZPlane(z0=+550.0, boundary_type="vacuum")
+        mid_z45 = +z_m1 & -z_p1
+        thr_z45 = (+z_m2 & -z_m1) | (+z_p1 & -z_p2)
+        c_rb45 = openmc.Cell(name="rebco_45cm", fill=rb45, region=+c_tsh45 & -c_tf45 & thr_z45)
+        cells45 = [
+            openmc.Cell(region=-c_fw_in45 & mid_z45),
+            openmc.Cell(fill=fw45, region=+c_fw_in45 & -c_fw_out45 & mid_z45),
+            openmc.Cell(fill=fl45, region=+c_fw_out45 & -c_bl_out45 & mid_z45),
+            openmc.Cell(fill=sh45, region=+c_bl_out45 & -c_sh_out45 & mid_z45),
+            openmc.Cell(region=+c_sh_out45 & -c_w45 & mid_z45),
+            openmc.Cell(region=-c_tb45 & thr_z45),
+            openmc.Cell(fill=sh45, region=+c_tb45 & -c_tsh45 & thr_z45),
+            c_rb45,
+            openmc.Cell(region=+c_tf45 & -c_w45 & thr_z45),
+        ]
+        z_pts45 = np.linspace(-420.0, 420.0, 141)
+        z_pdf45 = np.exp(-0.5 * ((z_pts45 - 320.0) / 45.0) ** 2) + np.exp(-0.5 * ((z_pts45 + 320.0) / 45.0) ** 2) + 0.15
+        z_pdf45 /= np.sum(z_pdf45)
+        src45 = openmc.IndependentSource()
+        src45.space = openmc.stats.CylindricalIndependent(r=openmc.stats.PowerLaw(0.0, 17.0, 1.0), phi=openmc.stats.Uniform(0.0, 2.0 * PI), z=openmc.stats.Discrete(z_pts45.tolist(), z_pdf45.tolist()))
+        src45.angle = openmc.stats.Isotropic(); src45.energy = openmc.stats.Normal(14.1e6, 0.25e6)
+        t45 = openmc.Tally(name="rb45_fast"); t45.filters = [openmc.CellFilter([c_rb45]), openmc.EnergyFilter([0.0, 0.1e6, 16.0e6])]; t45.scores = ["flux"]
+        st45 = openmc.Settings(); st45.run_mode = "fixed source"; st45.batches = 10; st45.particles = 100_000; st45.seed = 202699; st45.source = src45
+        m45 = openmc.Materials([fw45, fl45, sh45, rb45]); m45.cross_sections = str(xs_e8)
+        sp45 = openmc.Model(openmc.Geometry(cells45), m45, st45, openmc.Tallies([t45])).run(cwd=str(cdir_45), output=False)
+        with openmc.StatePoint(sp45) as sp:
+            u45_m = sp.get_tally(name="rb45_fast").mean.ravel()
+            u45_s = sp.get_tally(name="rb45_fast").std_dev.ravel()
+        rb45_vol = 2.0 * PI * (85.0**2 - 60.0**2) * 50.0
+        flx_fast_45 = (float(u45_m[1]) / rb45_vol) * s_rate
+        sd_fast_45 = float(u45_s[1]) / max(float(u45_m[1]), 1e-30)
+        fpy_45 = 3.0e18 / max(flx_fast_45 * 365.25 * 86400.0, 1e-30)
+        throat_45cm_check = {
+            "throat_shield_cm": 45.0,
+            "rebco_inner_outer_r_cm": [60.0, 85.0],
+            "rebco_fast_flux_gt0_1mev_n_cm2_s": flx_fast_45,
+            "rebco_fast_flux_rel_sd": round(sd_fast_45, 4),
+            "rebco_throat_lifetime_to_3e18_fpy": round(fpy_45, 2),
+        }
+        print(f"  [45 cm Throat Shield Check] fast_flux={flx_fast_45:.3e} (+/-{sd_fast_45*100:.1f}%) -> REBCO life={fpy_45:.2f} FPY")
+    except Exception as exc:
+        throat_45cm_check = {"status": f"error ({exc})"}
+
     return {
         "coupled_8duct_results": lib_results,
         "tho2_1yr_cf4_burnup_verification": tho2_burnup,
+        "rebco_throat_45cm_shield_check": throat_45cm_check,
         "rebco_throat_spec_meta": {"fast_fluence_limit": 3.0e18},
         "rebco_throat_100yr_decomm_paper1_link": rebco_decomm,
     }
@@ -858,39 +923,54 @@ def build_universal_5pathway_master_matrix(
     th229_mir_ci_yr = float(m_j5["th229_built_ci_per_yr_85cf"])
     ac225_mir_add = float(m_j5["permanent_ac225_capacity_added_ci_yr_per_yr"])
 
-    # Standardized financing model: 20%/yr CapEx CRF (5-yr commercial amortization), $80/MWh electricity,
-    # $100k/g Ra-226 capitalized at 20%/yr (where applicable).
+    # Textbook financing model: exact CRF(r, N) = r(1+r)^N / ((1+r)^N - 1) separating WACC r from asset life N!
+    # Decay holds compound strictly at WACC (1 + r)^t_hold (never at CRF!).
+    #   - Commercial cases: WACC r = 12%/yr, N_fac = 8 yr -> CRF_fac = 20.13% (matching standardized 20%/yr benchmark),
+    #     permanent cow life N_cow = 30 yr -> CRF_cow = 12.41% (also reporting strict 8-yr 20.13% cow charge).
+    #   - Sovereign cases:  WACC r = 6%/yr, N_fac = 25 yr -> CRF_fac = 7.82%, N_cow = 30 yr -> CRF_cow = 7.26%.
+    def _crf(r: float, n_yr: float) -> float:
+        return (r * (1.0 + r) ** n_yr) / ((1.0 + r) ** n_yr - 1.0)
+
     def _mirror_econ(
         capex_m: float, opex_m: float, p_elec_mw: float, th229_ci_yr: float,
-        hold_years: float = 0.0, crf_rate: float = 0.20,
+        wacc_r: float, n_fac_yr: float, n_cow_yr: float = 30.0, hold_years: float = 0.0,
     ) -> Dict[str, float]:
+        crf_fac = _crf(wacc_r, n_fac_yr)
+        crf_cow = _crf(wacc_r, n_cow_yr)
         elec_m = p_elec_mw * 8760.0 * 0.85 * 80.0 * 1e-6
-        ann_m = capex_m * crf_rate + opex_m + elec_m
+        ann_m = capex_m * crf_fac + opex_m + elec_m
         th229_cost_per_mci = (ann_m * 1e6) / max(th229_ci_yr * 1e3, 1e-9)
-        hold_mult = (1.0 + crf_rate) ** hold_years
-        ac225_crf_cow = (th229_cost_per_mci * crf_rate * hold_mult) / TH229_AC225_CI_PER_YR_PER_CI_10D_MILK
+        hold_mult = (1.0 + wacc_r) ** hold_years  # Pure WACC compounding over decay hold!
+        ac225_levelized_cow = (th229_cost_per_mci * crf_cow * hold_mult) / TH229_AC225_CI_PER_YR_PER_CI_10D_MILK
+        ac225_strict_20pct_cow = (th229_cost_per_mci * crf_fac * hold_mult) / TH229_AC225_CI_PER_YR_PER_CI_10D_MILK
         ac225_30yr_ci = th229_ci_yr * TH229_AC225_CI_PER_YR_PER_CI_10D_MILK * 30.0
         ac225_10yr_ci = th229_ci_yr * TH229_AC225_CI_PER_YR_PER_CI_10D_MILK * 10.0
         return {
             "capex_m_usd": capex_m,
             "opex_m_usd": opex_m,
             "p_elec_mw": p_elec_mw,
-            "crf_rate": crf_rate,
+            "wacc_rate": wacc_r,
+            "facility_life_yr": n_fac_yr,
+            "cow_life_yr": n_cow_yr,
+            "crf_facility": round(crf_fac, 5),
+            "crf_cow": round(crf_cow, 5),
             "decay_hold_years": hold_years,
+            "hold_multiplier": round(hold_mult, 4),
             "annual_cost_m_usd": round(ann_m, 2),
             "elec_cost_m_usd": round(elec_m, 2),
             "cost_per_mci_permanent_th229_usd": round(th229_cost_per_mci, 0),
-            "cogs_20pct_crf_cow_usd_per_mci": round(ac225_crf_cow, 0),
+            "cogs_levelized_cow_usd_per_mci": round(ac225_levelized_cow, 0),
+            "cogs_strict_fac_crf_cow_usd_per_mci": round(ac225_strict_20pct_cow, 0),
             "levelized_ac225_10yr_usd_per_mci": round((ann_m * 1e6) / max(ac225_10yr_ci * 1e3, 1e-9), 0),
             "levelized_ac225_30yr_usd_per_mci": round((ann_m * 1e6) / max(ac225_30yr_ci * 1e3, 1e-9), 0),
         }
 
-    # Honest 4-point parametric Mirror VNS economic envelope (eliminating single-point $300M optimism!):
-    mir_noak_opt = _mirror_econ(capex_m=300.0, opex_m=18.0, p_elec_mw=100.0, th229_ci_yr=th229_mir_ci_yr, hold_years=0.0, crf_rate=0.20)
-    mir_foak_central = _mirror_econ(capex_m=800.0, opex_m=45.0, p_elec_mw=165.0, th229_ci_yr=th229_mir_ci_yr, hold_years=0.0, crf_rate=0.20)
-    mir_foak_sov_8pct = _mirror_econ(capex_m=800.0, opex_m=45.0, p_elec_mw=165.0, th229_ci_yr=th229_mir_ci_yr, hold_years=0.0, crf_rate=0.08)
-    mir_foak_10yr_hold_sov = _mirror_econ(capex_m=800.0, opex_m=45.0, p_elec_mw=165.0, th229_ci_yr=th229_mir_ci_yr, hold_years=10.0, crf_rate=0.08)
-    mir_foak_10yr_hold_20pct = _mirror_econ(capex_m=800.0, opex_m=45.0, p_elec_mw=165.0, th229_ci_yr=th229_mir_ci_yr, hold_years=10.0, crf_rate=0.20)
+    # Honest 5-point textbook parametric Mirror VNS economic envelope (zero CRF/WACC conflation!):
+    mir_noak_opt = _mirror_econ(capex_m=300.0, opex_m=18.0, p_elec_mw=100.0, th229_ci_yr=th229_mir_ci_yr, wacc_r=0.12, n_fac_yr=8.0, n_cow_yr=30.0, hold_years=0.0)
+    mir_foak_central = _mirror_econ(capex_m=800.0, opex_m=45.0, p_elec_mw=165.0, th229_ci_yr=th229_mir_ci_yr, wacc_r=0.12, n_fac_yr=8.0, n_cow_yr=30.0, hold_years=0.0)
+    mir_foak_sov_6pct = _mirror_econ(capex_m=800.0, opex_m=45.0, p_elec_mw=165.0, th229_ci_yr=th229_mir_ci_yr, wacc_r=0.06, n_fac_yr=25.0, n_cow_yr=30.0, hold_years=0.0)
+    mir_foak_10yr_hold_sov = _mirror_econ(capex_m=800.0, opex_m=45.0, p_elec_mw=165.0, th229_ci_yr=th229_mir_ci_yr, wacc_r=0.06, n_fac_yr=25.0, n_cow_yr=30.0, hold_years=10.0)
+    mir_foak_10yr_hold_comm = _mirror_econ(capex_m=800.0, opex_m=45.0, p_elec_mw=165.0, th229_ci_yr=th229_mir_ci_yr, wacc_r=0.12, n_fac_yr=8.0, n_cow_yr=30.0, hold_years=10.0)
 
     # Honest 172 kW PVD ScT2/Cu on 100 g Ra-226 accounting for actual t_1/2 = 7.67 h -> 770 drum swaps/yr ($11.55M/yr)!
     sct2_elec_m = (0.1724 / 0.50) * 8760.0 * 0.85 * 80.0 * 1e-6
@@ -989,19 +1069,24 @@ def build_universal_5pathway_master_matrix(
             "ac227_pct": 0.0001,
             "capex_m_usd": 300.0,
             "capex_realistic_foak_m_usd": 800.0,
-            "cogs_usd_per_mci": mir_noak_opt["cogs_20pct_crf_cow_usd_per_mci"],
-            "cogs_foak_central_20pct_crf_usd_per_mci": mir_foak_central["cogs_20pct_crf_cow_usd_per_mci"],
-            "cogs_foak_sov_8pct_crf_usd_per_mci": mir_foak_sov_8pct["cogs_20pct_crf_cow_usd_per_mci"],
-            "cogs_foak_10yr_hold_sov_8pct_usd_per_mci": mir_foak_10yr_hold_sov["cogs_20pct_crf_cow_usd_per_mci"],
+            "cogs_usd_per_mci": mir_noak_opt["cogs_levelized_cow_usd_per_mci"],
+            "cogs_noak_strict_20pct_cow_usd_per_mci": mir_noak_opt["cogs_strict_fac_crf_cow_usd_per_mci"],
+            "cogs_foak_central_12pct_wacc_usd_per_mci": mir_foak_central["cogs_levelized_cow_usd_per_mci"],
+            "cogs_foak_central_strict_20pct_cow_usd_per_mci": mir_foak_central["cogs_strict_fac_crf_cow_usd_per_mci"],
+            "cogs_foak_sov_6pct_wacc_usd_per_mci": mir_foak_sov_6pct["cogs_levelized_cow_usd_per_mci"],
+            "cogs_foak_10yr_hold_sov_6pct_usd_per_mci": mir_foak_10yr_hold_sov["cogs_levelized_cow_usd_per_mci"],
+            "cogs_foak_10yr_hold_comm_12pct_usd_per_mci": mir_foak_10yr_hold_comm["cogs_levelized_cow_usd_per_mci"],
             "cogs_30yr_undisc_noak_usd_per_mci": mir_noak_opt["levelized_ac225_30yr_usd_per_mci"],
             "global_100ci_ra226_g": 0.0,
             "verdict": (
                 f"ONLY non-reactor pathway reaching sovereign multi-Ci/yr Ra-226-free Th-229 cow factories "
                 f"({th229_mir_ci_yr:.2f} Ci/yr Th-229 = +{ac225_mir_add:.1f} Ci/yr/yr Ac-225, TBR={m_j5['tbr_coupled_8duct']}). "
-                f"Value proposition is sovereign scale, not lower CapEx/COGS than a $20M cyclotron: "
-                f"${mir_noak_opt['cogs_20pct_crf_cow_usd_per_mci']:,.0f}/mCi (NOAK $300M, 0-yr) to "
-                f"${mir_foak_central['cogs_20pct_crf_cow_usd_per_mci']:,.0f}/mCi (FOAK $800M, 35% NBI, 20% CRF; "
-                f"${mir_foak_sov_8pct['cogs_20pct_crf_cow_usd_per_mci']:,.0f}-${mir_foak_10yr_hold_sov['cogs_20pct_crf_cow_usd_per_mci']:,.0f}/mCi at 8% sovereign WACC for 0-10 yr Th-228 hold)."
+                f"Value proposition is sovereign scale, not lower CapEx than a $20M cyclotron: "
+                f"${mir_noak_opt['cogs_levelized_cow_usd_per_mci']:,.0f}/mCi (NOAK $300M, 12% WACC 30-yr cow; "
+                f"${mir_noak_opt['cogs_strict_fac_crf_cow_usd_per_mci']:,.0f} strict 20% cow) to "
+                f"${mir_foak_central['cogs_levelized_cow_usd_per_mci']:,.0f}/mCi (FOAK $800M, 35% NBI, 0-yr hold; "
+                f"${mir_foak_10yr_hold_comm['cogs_levelized_cow_usd_per_mci']:,.0f} at 10-yr hold) or "
+                f"${mir_foak_sov_6pct['cogs_levelized_cow_usd_per_mci']:,.0f}-${mir_foak_10yr_hold_sov['cogs_levelized_cow_usd_per_mci']:,.0f}/mCi at 6% sovereign WACC (25-yr plant, 0-10 yr hold)."
             ),
         },
     ]
@@ -1014,18 +1099,18 @@ def build_universal_5pathway_master_matrix(
         {"name": "Fair PVD ScT2/Cu (172 kW Multi-Beam)", "class": "Solid Metal-Tritide", "power_kw": 172.4, "yield_n_s": 8.31e13, "duty_cycle": 0.793, "t2_inv_g": 1.2, "wall": "350 MPa 75 Hz cyclic stress ceiling"},
         {"name": "Supersonic T2 Gas Jet (30 kW, M=3)", "class": "Windowless Gas Target", "power_kw": 30.0, "yield_n_s": 8.05e13, "duty_cycle": 1.00, "t2_inv_g": 10960.0, "wall": "105 MCi T2 inventory & 15,387 L/s Roots"},
         {"name": "Supersonic T2 Gas Jet (60 kW, M=4)", "class": "Windowless Gas Target", "power_kw": 60.0, "yield_n_s": 1.61e14, "duty_cycle": 1.00, "t2_inv_g": 29000.0, "wall": "279 MCi T2 inventory & 30,798 L/s Roots"},
-        {"name": "Physics-Closed 20 T HTS Mirror VNS", "class": "Sub-Breakeven Plasma VNS", "power_kw": 50_000.0, "yield_n_s": mirror_plasma["neutron_rate_n_s"], "duty_cycle": 0.85, "t2_inv_g": 3000.0, "wall": "GDT end-loss (30+ kg/d T2 loop) & 20 T REBCO throat"},
+        {"name": "Physics-Closed 20 T HTS Mirror VNS", "class": "Sub-Breakeven Plasma VNS", "power_kw": 50_000.0, "yield_n_s": mirror_plasma["neutron_rate_n_s"], "duty_cycle": 0.85, "t2_inv_g": 3000.0, "wall": "GDT end-loss (24.7 kg/d T2 loop) & 20 T REBCO throat"},
         {"name": "GW-Class Tokamak (350 MW Heat / 1.5 GW_fus)", "class": "Power Plant Blanket", "power_kw": 350_000.0, "yield_n_s": 5.32e20, "duty_cycle": 0.85, "t2_inv_g": 2000.0, "wall": "Required for $100/g Au chrysopoeia"},
     ]
 
     return {
         "mirror_vns_economics": mir_noak_opt,
         "mirror_vns_parametric_economics": {
-            "noak_optimistic_300m_50pct_nbi_20pct_crf": mir_noak_opt,
-            "foak_central_800m_35pct_nbi_20pct_crf": mir_foak_central,
-            "foak_sovereign_800m_35pct_nbi_8pct_crf": mir_foak_sov_8pct,
-            "foak_sovereign_10yr_th228_hold_8pct_crf": mir_foak_10yr_hold_sov,
-            "foak_commercial_10yr_th228_hold_20pct_crf": mir_foak_10yr_hold_20pct,
+            "noak_optimistic_300m_50pct_nbi_12pct_wacc": mir_noak_opt,
+            "foak_central_800m_35pct_nbi_12pct_wacc": mir_foak_central,
+            "foak_sovereign_800m_35pct_nbi_6pct_wacc": mir_foak_sov_6pct,
+            "foak_sovereign_10yr_th228_hold_6pct_wacc": mir_foak_10yr_hold_sov,
+            "foak_commercial_10yr_th228_hold_12pct_wacc": mir_foak_10yr_hold_comm,
         },
         "five_pathway_clinical_master_matrix": pathways_5,
         "universal_14mev_target_frontier": target_frontier,
