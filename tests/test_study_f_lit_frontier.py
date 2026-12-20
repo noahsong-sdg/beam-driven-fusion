@@ -276,14 +276,15 @@ def test_saved_study_f_report_contracts():
 
 
 def test_landmark_rtns2_lifetime_and_cab_sensitivity():
-    """Verify Paper 2 landmark extensions: RTNS-II 80-100 h half-life match & +/-12% CAB invariance."""
+    """Verify Paper II landmark extensions: locked eta_repl=0.25 RTNS-II match & +/-12% CAB invariance."""
     from beam_driven_fusion.novel_f_landmark_extensions import (
         benchmark_rtns2_and_ipr_target_lifetime,
         run_lit_cab_stopping_sensitivity,
     )
 
     rtns = benchmark_rtns2_and_ipr_target_lifetime()
-    nom = rtns["rtns2_nominal_10um_eta035"]
+    assert rtns["locked_eta_repl"] == 0.25
+    nom = rtns["rtns2_nominal_10um_eta025"]
     assert 70.0 <= nom["t_half_h"] <= 110.0, f"RTNS-II nominal half-life out of exp band: {nom['t_half_h']}"
     assert nom["t_peak_c"] < 160.0
     # Over-focused 1.5 cm spot must exhibit rapid thermal burn-out (<15 h)
@@ -296,3 +297,29 @@ def test_landmark_rtns2_lifetime_and_cab_sensitivity():
     assert by_s[0.88]["continuous_avg_yield_n_s"] > by_s[1.0]["continuous_avg_yield_n_s"] > by_s[1.12]["continuous_avg_yield_n_s"]
     # Even at 0.88x CAB stopping, LiT stays well below Fair PVD ScT2/Cu (8.31e13 n/s)
     assert by_s[0.88]["continuous_avg_yield_n_s"] < 4.5e13
+
+
+def test_closed_0d_mirror_vns_invariants():
+    """Verify Landmark Paper II 0D GDT/WHAM Mirror VNS exact power-balance, MHD beta, and collisionality closure."""
+    from beam_driven_fusion.mirror_vns_closed_physics import solve_closed_mirror_vns
+
+    mp = solve_closed_mirror_vns()
+    assert mp["power_balance_rel_err"] < 1.0e-6
+    assert mp["dilution_fp_err"] < 1.0e-6
+    assert 0.01 < mp["f_shine_through"] < 0.20
+    assert 0.50 < mp["n_tritium_over_ne"] < 0.90
+    assert mp["beta_tot"] < 0.45 and mp["mhd_beta_closed_lt_0_45"] is True
+    assert mp["lambda_ii_over_RmL"] < 1.0 and mp["regime"] == "Gas-Dynamic Trap (GDT)"
+    assert 0.35 < mp["te_kev_solved"] < 0.90
+    assert 1.5 < mp["p_fus_mw"] < 4.0 and mp["neutron_rate_n_s"] > 5.0e17
+
+    mm_path = Path(__file__).resolve().parent.parent.parent / "research" / "lit-beam-fusion-paper" / "mirror_vns_closed_and_master_matrix.json"
+    if mm_path.exists():
+        mm = json.loads(mm_path.read_text())
+        j5 = mm["coupled_8duct_medical_openmc"]["coupled_8duct_results"]["JENDL-5.0"]
+        e8 = mm["coupled_8duct_medical_openmc"]["coupled_8duct_results"]["ENDF/B-VIII.0"]
+        assert j5["tbr_coupled_8duct"] > 1.05 and e8["tbr_coupled_8duct"] > 1.05
+        assert j5["th229_built_ci_per_yr_85cf"] > 3.0 and e8["th229_built_ci_per_yr_85cf"] > 3.0
+        assert abs(j5["th229_built_ci_per_yr_85cf"] - e8["th229_built_ci_per_yr_85cf"]) / j5["th229_built_ci_per_yr_85cf"] < 0.01
+        assert mm["coupled_8duct_medical_openmc"]["rebco_throat_100yr_decomm_paper1_link"]["photon_rate_ratio_patched_over_stock"] > 1.1
+        assert len(mm["universal_master_matrix"]["five_pathway_clinical_master_matrix"]) == 6
